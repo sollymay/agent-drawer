@@ -71,15 +71,25 @@ dsp_batch() {
 }
 
 # Wait for a rectangle the compositor will actually report, so a slide never
-# starts from a layout that is still catching up. Best effort: on timeout the
-# slide starts from wherever the window really is, which is how this behaved
-# before, rather than the drawer refusing to open.
+# starts from a layout that is still catching up. Two pixels of slack rather
+# than exact equality: at a fractional scale Hyprland rounds a window's size to
+# whole physical pixels, so a requested height of 829 reports back as 830 at
+# 1.25x -- exact matching then never settled and the open sat through the whole
+# timeout before sliding. Two logical pixels is well under what the eye can
+# call a jump, so the slack costs nothing here. Still best effort: on timeout
+# the slide starts from wherever the window really is, which is how this
+# behaved before, rather than the drawer refusing to open.
 await_rect() {
-  local addr="$1" wx="$2" wy="$3" ww="$4" wh="$5" rect waited=0
+  local addr="$1" wx="$2" wy="$3" ww="$4" wh="$5" rect rx ry rw rh waited=0
   while ((waited < 400)); do
     rect=$(window_rect "$addr")
-    if [[ -n $rect && $rect == "$wx $wy $ww $wh" ]]; then
-      return 0
+    if [[ -n $rect ]]; then
+      read -r rx ry rw rh <<<"$rect"
+      if [[ -n $rw ]] &&
+        ((rx >= wx - 2 && rx <= wx + 2 && ry >= wy - 2 && ry <= wy + 2 &&
+          rw >= ww - 2 && rw <= ww + 2 && rh >= wh - 2 && rh <= wh + 2)); then
+        return 0
+      fi
     fi
     sleep 0.02
     ((waited += 20))
@@ -219,8 +229,22 @@ drawer_geometry() {
   local mx my mw mh
   # One query for four fields: each field would otherwise cost a fork of its
   # own, and this runs on every open.
+  #
+  # The size is converted here rather than taken as reported, because hyprctl
+  # reports the monitor's physical mode (3840x2160) while x/y and every window
+  # coordinate are layout coordinates: the same pixels divided by the monitor
+  # scale, so 3072x1728 at 1.25x. Centred against the physical width, the
+  # drawer landed 384px right of centre on a scaled panel. The mode also comes
+  # back unrotated, so a portrait monitor's two dimensions swap.
   read -r mx my mw mh < <(monitors_json | jq -r \
-    --arg m "$mon" '(.[] | select(.name == $m) | "\(.x) \(.y) \(.width) \(.height)") // empty' 2>/dev/null)
+    --arg m "$mon" '
+      [.[] | select(.name == $m)][0] as $rec
+      | select($rec != null)
+      | (if (($rec.transform // 0) % 2) == 1 then [$rec.height, $rec.width] else [$rec.width, $rec.height] end)
+      | (.[0] / ($rec.scale // 1) | round) as $w
+      | (.[1] / ($rec.scale // 1) | round) as $h
+      | "\($rec.x) \($rec.y) \($w) \($h)"
+    ' 2>/dev/null)
   [[ -n $mx && -n $my && -n $mw && -n $mh && $mw -gt 0 && $mh -gt 0 ]] || return 1
 
   local top
