@@ -1,15 +1,22 @@
 # Agent Drawer
 
-An [Omarchy](https://omarchy.org) plugin that runs your default coding agent in a
-floating drawer under the menubar, with a panel for its size, usage, and toggle
-shortcut.
+An [Omarchy](https://omarchy.org) plugin that runs your default coding agent — or
+[Herdr](https://herdr.dev) — in a floating drawer under the menubar, with a panel
+for its size, usage, and toggle shortcut.
 
 The drawer is a real terminal window, so the agent session stays alive between
 shows. Hiding parks it out of sight rather than killing it — you can slide back
 in and pick up the same conversation.
 
+Herdr runs in the drawer as a client of its own background server, so its panes
+and agents keep working whether the drawer is showing, hidden, or closed
+entirely.
+
 ## Features
 
+- **Runs your default agent or Herdr.** Pick one in the panel; Herdr attaches to
+  the persistent session you already use, so the drawer becomes a view you can
+  open and dismiss without disturbing the work.
 - **Floats over everything.** The drawer slides in above all windows on
   whichever workspace you are on, in front of fullscreen apps.
 - **Stays alive when hidden.** Hiding moves the window to an inactive special
@@ -25,7 +32,9 @@ in and pick up the same conversation.
 ## Requirements
 
 - Omarchy (Hyprland)
-- `omarchy-agent` — the plugin launches your configured default agent
+- `omarchy-agent` — launches your configured default agent, unless you choose
+  Herdr
+- `herdr` — only needed when the drawer is set to launch Herdr
 - `python3`, `jq`, `hyprctl`
 
 ## Install
@@ -66,8 +75,9 @@ export PATH="$HOME/.config/omarchy/plugins/agent-drawer/bin:$PATH"
 agent-drawer show      # slide in
 agent-drawer hide      # park it, agent keeps running
 agent-drawer toggle    # whichever is opposite
-agent-drawer restart   # relaunch the agent
+agent-drawer restart   # relaunch the agent (or reattach Herdr)
 agent-drawer status    # visible | hidden
+agent-drawer target    # agent | herdr — what the next launch will run
 ```
 
 ## Settings
@@ -76,6 +86,7 @@ All settings live in the panel, under the bar button's left click.
 
 | Setting | Default | Notes |
 | --- | --- | --- |
+| Launch | `Default agent` | `Default agent` or `Herdr`. Applies on Restart or the next launch |
 | Usage refresh interval | `300`s | How often token counts are re-read |
 | Drawer width | `44`% | Of the focused monitor |
 | Drawer height | `50`% | Of the focused monitor |
@@ -88,6 +99,21 @@ with different resolutions. Values are clamped to `10..100`.
 plugin takes it over — that is the intent, but it means the shortcut stops
 opening whatever used to own it.
 
+### Herdr
+
+Set **Launch** to `Herdr` and the drawer runs `herdr` instead of
+`omarchy-agent`. That attaches to your persistent Herdr session, starting its
+server if it is not already running, so the drawer shows the workspaces, tabs,
+and panes you already have.
+
+Unlike the default agent, the session does not depend on the drawer's window:
+Restart, hiding, or closing the drawer only detaches the client. Agents inside
+Herdr keep working, and the next attach picks up where they are. The drawer's
+Herdr client mirrors the same session as any other Herdr client you have open.
+
+If `herdr` is not on `PATH`, the drawer logs that and falls back to the default
+agent rather than failing to open.
+
 ## Environment variables
 
 Settings changed through the panel are the normal way to configure this. The
@@ -96,6 +122,7 @@ around the drawer.
 
 | Variable | Purpose |
 | --- | --- |
+| `AGENT_DRAWER_LAUNCHER` | What to launch: `agent` or `herdr`, overriding the setting |
 | `AGENT_DRAWER_WIDTH_PCT` | Width as a percentage, overriding the setting |
 | `AGENT_DRAWER_HEIGHT_PCT` | Height as a percentage, overriding the setting |
 | `AGENT_DRAWER_GAP` | Pixels between the drawer and the screen edges (default `8`) |
@@ -140,6 +167,9 @@ dominate a typical day's total.
 **The drawer does not appear.** `agent-drawer status` reports `visible` or
 `hidden`; if `hidden`, the window may still be launching — `agent-drawer
 restart` and watch the journal.
+**The drawer opens the wrong thing.** `agent-drawer target` prints what the next
+launch will run. Check **Launch** in the panel, and make sure
+`AGENT_DRAWER_LAUNCHER` is not set in the environment the shell inherited.
 **Nothing happens on the shortcut.** Check it is actually bound:
 
 ```sh

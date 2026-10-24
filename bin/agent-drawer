@@ -7,7 +7,7 @@
 # moves it back onto the active workspace and re-applies the drawer geometry.
 #
 # Usage:
-#   agent-drawer show | hide | toggle | restart | status | watch
+#   agent-drawer show | hide | toggle | restart | status | watch | target
 
 set -uo pipefail
 
@@ -99,6 +99,40 @@ await_rect() {
 }
 
 shell_cfg() { printf '%s/omarchy/shell.json' "${XDG_CONFIG_HOME:-$HOME/.config}"; }
+
+# One setting from this plugin's shell.json entry, or the fallback when it has
+# never been set. The entry moves with the widget, so it is found by id rather
+# than by a fixed position in the layout.
+plugin_setting() {
+  local key="$1" fallback="${2:-}" cfg value
+  cfg=$(shell_cfg)
+  [[ -r $cfg ]] || { printf '%s' "$fallback"; return 0; }
+  value=$(jq -r --arg id "$PLUGIN_ID" --arg key "$key" '
+    [ .bar.layout // {} | .. | objects | select(.id? == $id) ]
+    | .[0][$key] // empty
+  ' "$cfg" 2>/dev/null)
+  printf '%s' "${value:-$fallback}"
+}
+
+# What the drawer runs.
+#
+# "agent" is Omarchy's default-agent launcher, which is what the drawer did
+# before this was a choice. "herdr" attaches to the persistent Herdr session:
+# its server owns the panes, so the drawer is only a view and agents keep
+# working while it is hidden. AGENT_DRAWER_LAUNCHER wins over the setting, the
+# same way the size variables do.
+launcher() {
+  local value
+  if [[ -n ${AGENT_DRAWER_LAUNCHER:-} ]]; then
+    value=${AGENT_DRAWER_LAUNCHER}
+  else
+    value=$(plugin_setting launcher agent)
+  fi
+  case "${value,,}" in
+  herdr) printf 'herdr' ;;
+  *) printf 'agent' ;;
+  esac
+}
 
 clients_json() { hyprctl clients -j 2>/dev/null; }
 
@@ -285,15 +319,41 @@ drawer_geometry() {
 # ----------------------------------------------------------------------- state
 
 launch() {
-  # --inline makes omarchy-agent exec the agent directly rather than opening
-  # another terminal, and setsid detaches it so this script can return while the
-  # session keeps running under uwsm.
+  local target
+  target=$(launcher)
+
+  local -a command
+  if [[ $target == herdr ]]; then
+    if command -v herdr >/dev/null 2>&1; then
+      # No --session: Herdr attaches to its default persistent session and
+      # starts the server if it is not already up. Detaching or closing the
+      # drawer leaves the panes running there, so this is a view onto a session
+      # that outlives the window.
+      command=(herdr)
+    else
+      log "Herdr is selected but herdr is not on PATH; launching the default agent"
+      target=agent
+    fi
+  fi
+
+  if [[ $target != herdr ]]; then
+    # --inline makes omarchy-agent exec the agent directly rather than opening
+    # another terminal.
+    command=(omarchy-agent --inline)
+  fi
+
+  # Remember what this window is, so show() can replace it after a launcher
+  # change instead of re-showing a window the panel now calls by the wrong name.
+  printf '%s' "$target" >"$(target_marker)" 2>/dev/null || true
+
+  # setsid detaches it so this script can return while the session keeps
+  # running under uwsm.
   #
   # 9>&- closes the transition lock in the child. setsid detaches the process but
   # does not close descriptors, so the terminal would inherit the open file
   # description and hold the flock for as long as the drawer exists -- which is
   # to say forever, and every later transition would time out waiting for it.
-  setsid uwsm-app -- xdg-terminal-exec --app-id="$APP_ID" -e omarchy-agent --inline \
+  setsid uwsm-app -- xdg-terminal-exec --app-id="$APP_ID" -e "${command[@]}" \
     >/dev/null 2>&1 9>&- &
   disown 2>/dev/null || true
 }
@@ -305,6 +365,28 @@ wait_for_window() {
     [[ -n $addr ]] && { printf '%s' "$addr"; return 0; }
     sleep 0.05
   done
+  return 1
+}
+
+# What the open window was launched with. The launcher setting can change while
+# the window exists, and a process cannot change what it is running, so this is
+# how `show` tells whether the window still matches the setting.
+target_marker() { printf '%s' "${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-drawer-target"; }
+
+window_target() { cat "$(target_marker)" 2>/dev/null || true; }
+
+# Close the drawer's window and wait for Hyprland to forget it. Restart used to
+# sleep a fixed 0.5s and then ask; the dying window is still reported for a
+# moment, so show() concluded one already existed and launched nothing.
+kill_window() {
+  local addr="$1" deadline=$((SECONDS + 2))
+  [[ -n $addr ]] || return 0
+  dsp "hl.dsp.window.kill({ window = 'address:$(lua_str "$addr")' })"
+  while ((SECONDS < deadline)); do
+    [[ -z $(window_address) ]] && return 0
+    sleep 0.05
+  done
+  log "the drawer window did not close within 2s"
   return 1
 }
 
@@ -433,14 +515,29 @@ show() { (
 ) 9>"$TRANSITION_LOCK"; }
 
 show_locked() {
-  local addr geometry x y w h
+  local addr geometry x y w h want
   geometry=$(plan_geometry) || return 1
   read -r x y w h <<<"$geometry"
 
+  want=$(launcher)
   addr=$(window_address)
+
+  # A window cannot change what it is running. If the launcher setting moved
+  # since it was opened -- or it predates the marker entirely -- replace it
+  # rather than re-showing the wrong thing. The panel warns that switching
+  # targets replaces the running agent session.
+  if [[ -n $addr ]]; then
+    local had
+    had=$(window_target)
+    if [[ -z $had || "$had" != "$want" ]]; then
+      kill_window "$addr" || return 1
+      addr=""
+    fi
+  fi
+
   if [[ -n $addr ]] && window_visible "$addr"; then
-    # Already open. Replaying the slide would yank it off screen and bring it
-    # back for no reason, so just take the focus.
+    # Already open and matches the current launcher. Replaying the slide would
+    # yank it off screen and bring it back for no reason, so just take the focus.
     dsp "hl.dsp.focus({ window = 'address:$(lua_str "$addr")' })"
     printf '%s' "$addr"
     return 0
@@ -541,8 +638,9 @@ focus_left_drawer() {
   hide
 }
 
-# Long-lived; the shell starts it alongside the agent window and stops it when
-# that window goes away.
+# Long-lived; the panel starts one whenever the drawer is running, and starts a
+# replacement if this one exits. It exits when its window closes, which Restart
+# does on purpose.
 #
 # At most one runs at a time. Restarting the shell kills its children outright,
 # which orphans any watcher already running; without the lock those would pile
@@ -554,7 +652,12 @@ watch() {
   sock=$(event_socket) || return 0
   lock="${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-drawer-watch.lock"
   exec 9>"$lock" || return 0
-  flock -n 9 || return 0
+  # A watcher from the previous shell is often still exiting when this one
+  # starts -- `omarchy restart shell` kills it and the new shell launches a
+  # replacement immediately. Standing down on the first attempt leaves the
+  # drawer with no dismiss path at all, so give the incumbent a moment to let go
+  # before concluding it is alive and still doing the job.
+  flock -n 9 || { sleep 0.5; flock -n 9 || return 0; }
 
   # socat writes to a fifo this shell reads, rather than a pipe or process
   # substitution. Either of those forks a helper that inherits the lock
@@ -599,6 +702,15 @@ watch() {
   # reader-only fd would also make the writer block at startup.
   exec 8<>"$fifo" || return 0
 
+  # Seed the memory from live focus. `show` focuses the drawer and the status
+  # poll that starts this watcher lands afterwards, so the focus event that says
+  # "the drawer holds focus" happened before this loop could see it. Without
+  # this, the first focus change away from the drawer looks like focus was
+  # never there and the drawer sits there, undismissable.
+  local addr
+  addr=$(window_address)
+  [[ -n $addr && $(activewindow_address) == "$addr" ]] && holder=1
+
   # Escaped because an unquoted >> in a case pattern reads as a redirect.
   while IFS= read -r -u 8 event; do
     case $event in
@@ -609,12 +721,8 @@ watch() {
 }
 
 restart() {
-  local addr
-  addr=$(window_address)
-  if [[ -n $addr ]]; then
-    dsp "hl.dsp.window.kill({ window = 'address:$(lua_str "$addr")' })"
-    sleep 0.5
-  fi
+  kill_window "$(window_address)" || return 1
+  rm -f "$(target_marker)" 2>/dev/null || true
   show >/dev/null || return 1
   printf 'restarted\n'
 }
@@ -650,6 +758,9 @@ watch)
   ;;
 status)
   status
+  ;;
+target)
+  launcher
   ;;
 *)
   sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'

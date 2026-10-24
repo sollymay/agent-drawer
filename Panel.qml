@@ -63,7 +63,7 @@ Panel {
   function heroMeta() {
     var record = usage.record
     if (record && String(record.statusText || "") !== "") return String(record.statusText)
-    return "Default agent"
+    return root.launcher() === "herdr" ? "Herdr session" : "Default agent"
   }
 
   function agentName() {
@@ -164,6 +164,14 @@ Panel {
     return drawer.isOpen ? "Open" : "Hidden"
   }
 
+  // What the drawer's window is, named after whatever it was launched with.
+  // Both keep running when hidden, but only Herdr's session survives its
+  // window, so the wording does not promise more than the launcher delivers.
+  function drawerLabel() {
+    var name = root.launcher() === "herdr" ? "Herdr window" : "Agent window"
+    return drawer.running ? name : name + " not running"
+  }
+
   function footerText() {
     var parts = []
     var record = usage.record
@@ -187,6 +195,27 @@ Panel {
     if (settingsWriter.running) return
     settingsWriter.command = ["omarchy", "bar", "set", "agent-drawer", key, JSON.stringify(String(value)), "--json"]
     settingsWriter.running = true
+  }
+
+  // ------------------------------------------------------------------ launcher
+
+  // What the drawer runs. The keys are the manifest's enum values; the labels
+  // are what the panel says, so the script never has to match on prose.
+  readonly property var launcherOptions: [
+    { value: "agent", label: "Default agent", tooltip: "Your default Omarchy agent. Hiding keeps it running; closing the window ends it." },
+    { value: "herdr", label: "Herdr", tooltip: "Your persistent Herdr session. Its server keeps the panes running even after this window closes." }
+  ]
+
+  function launcher() {
+    return String(root.setting("launcher", "agent")) === "herdr" ? "herdr" : "agent"
+  }
+
+  // The command is fixed when the terminal launches, so a choice here applies to
+  // the next window. Restart in the row below replaces it — for Herdr that is a
+  // reattach, because the panes live in its server rather than in this client.
+  function chooseLauncher(value) {
+    if (value === root.launcher()) return
+    root.writeStringSetting("launcher", value)
   }
 
   Process {
@@ -807,7 +836,7 @@ Panel {
               Text {
                 id: drawerState
                 textFormat: Text.PlainText
-                text: drawer.running ? "Agent window" : "Agent window not running"
+                text: root.drawerLabel()
                 color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
@@ -825,6 +854,68 @@ Panel {
                 font.bold: drawer.isOpen
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
+              }
+            }
+
+            // What the window runs. Above Show/Restart because it is what those
+            // buttons operate on. The command is fixed when the terminal
+            // launches, so this says plainly that Restart is what applies it.
+            Column {
+              width: parent.width
+              spacing: Style.space(2)
+
+              Item {
+                width: parent.width
+                implicitHeight: Math.max(launchLabel.implicitHeight, launchChoice.implicitHeight)
+
+                Text {
+                  id: launchLabel
+                  textFormat: Text.PlainText
+                  text: "Runs"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+
+                // A Row of Buttons rather than qs.Ui's ButtonGroup: that name
+                // belongs to QtQuick.Controls, which wins the import order and
+                // is a non-visual type — the same collision that makes this
+                // file use AgentDrawer rather than Drawer.
+                Row {
+                  id: launchChoice
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.spacing.md
+
+                  Repeater {
+                    model: root.launcherOptions
+
+                    Button {
+                      required property var modelData
+                      text: modelData.label
+                      tooltipText: modelData.tooltip
+                      selected: root.launcher() === modelData.value
+                      hasCursor: root.cursorActive
+                      bordered: true
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      fontSize: Style.font.caption
+                      onClicked: root.chooseLauncher(modelData.value)
+                    }
+                  }
+                }
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                width: parent.width
+                text: "Takes effect on Restart, or when the drawer next launches."
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
               }
             }
 

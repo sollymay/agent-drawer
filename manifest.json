@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "agent-drawer",
   "name": "Agent Drawer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "salomonmay",
   "license": "MIT",
-  "description": "A floating default-agent TUI under the menubar, with a panel for its size, usage and toggle shortcut.",
+  "description": "A floating agent TUI under the menubar — your default agent or Herdr — with a panel for its size, usage and toggle shortcut.",
   "kinds": ["bar-widget"],
   "activation": "on-demand",
   "entryPoints": {
@@ -18,12 +18,14 @@
     "aliases": ["agent", "drawer", "agent-tui"],
     "allowMultiple": false,
     "defaults": {
+      "launcher": "agent",
       "refreshIntervalSec": 300,
       "drawerWidthPct": 44,
       "drawerHeightPct": 50,
       "toggleKey": "SUPER + SHIFT + A"
     },
     "schema": [
+      { "key": "launcher", "type": "enum", "label": "Launch", "options": [{ "value": "agent", "label": "Default agent" }, { "value": "herdr", "label": "Herdr" }], "defaultValue": "agent", "description": "What the drawer runs. Herdr attaches to your persistent session, so panes and agents keep running in its server while the drawer is hidden." },
       { "key": "refreshIntervalSec", "type": "integer", "label": "Usage refresh interval (seconds)", "min": 30, "max": 3600, "step": 30, "defaultValue": 300 },
       { "key": "drawerWidthPct", "type": "integer", "label": "Drawer width (% of screen)", "min": 10, "max": 100, "step": 1, "defaultValue": 44 },
       { "key": "drawerHeightPct", "type": "integer", "label": "Drawer height (% of screen)", "min": 10, "max": 100, "step": 1, "defaultValue": 50 },

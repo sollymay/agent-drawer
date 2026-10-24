@@ -50,6 +50,7 @@ Item {
     if (word !== "visible" && word !== "hidden") word = "missing"
     root.statusWord = word
     root.statusAddress = words.length > 1 ? words[1] : ""
+    root.syncWatcher()
   }
 
   Process {
@@ -95,7 +96,7 @@ Item {
     status.running = true
   }
 
-  Component.onCompleted: pollStatus()
+  Component.onCompleted: { pollStatus(); root.syncWatcher() }
 
   Timer {
     // The panel is open while this runs, so it keeps up with a drawer that the
@@ -115,10 +116,18 @@ Item {
   }
 
   // Hides the drawer when focus moves off it, which is what "click outside to
-  // dismiss" reduces to in Hyprland. Bound to `running` so quitting the agent
-  // tears the watcher down, and restarting it brings the watcher back.
+  // dismiss" reduces to in Hyprland. The watcher exits when the window closes
+  // (restart does this deliberately), so syncWatcher() re-arms it on every
+  // status poll while the drawer is running.
+  function syncWatcher() {
+    if (root.running && !watcher.running) {
+      watcher.running = true
+    }
+  }
+
   Process {
-    running: root.running
+    id: watcher
+    running: false
     command: [root.controlPath, "watch"]
 
     stdout: StdioCollector {}
@@ -126,5 +135,15 @@ Item {
     stderr: StdioCollector {
       onStreamFinished: if (text.trim() !== "") console.warn("agent-drawer watch", text.trim())
     }
+  }
+
+  // Keep the watcher alive across restarts and ensure one exists after the
+  // shell restarts while the drawer is visible.
+  Timer {
+    interval: 2000
+    running: root.running
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: root.syncWatcher()
   }
 }

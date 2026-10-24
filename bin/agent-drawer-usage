@@ -53,12 +53,88 @@ def collect_opencode(db_path):
     return record
 
   now = int(time.time())
-  week_start = int((now - WEEK_DAYS * 86400) * 1000)
 
   conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
   try:
     conn.execute("PRAGMA query_only = ON")
 
+    # Try new schema first (session_message with tokens in data)
+    try:
+      tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+      if "session_message" in tables:
+        # Check if tokens are stored directly on session_message
+        has_tokens = conn.execute("SELECT 1 FROM session_message WHERE type='assistant' AND json_extract(data,'$.tokens.input') IS NOT NULL LIMIT 1").fetchone()
+        if has_tokens:
+          day_sql = """
+            SELECT date(time_created/1000,'unixepoch','localtime') AS day,
+                   COUNT(*)                                                     AS messages,
+                   COUNT(DISTINCT session_id)                                  AS sessions,
+                   COALESCE(SUM(json_extract(data,'$.tokens.input')),0)       AS input,
+                   COALESCE(SUM(json_extract(data,'$.tokens.output')),0)      AS output,
+                   COALESCE(SUM(json_extract(data,'$.tokens.reasoning')),0)   AS reasoning,
+                   COALESCE(SUM(json_extract(data,'$.tokens.cache.read')),0)  AS cache_read,
+                   COALESCE(SUM(json_extract(data,'$.tokens.cache.write')),0) AS cache_write,
+                   COALESCE(SUM(json_extract(data,'$.cost')),0)                AS cost
+            FROM session_message
+            WHERE type = 'assistant'
+            GROUP BY day
+          """
+          for row in conn.execute(day_sql):
+            day, messages, sessions, inp, outp, reasoning, cread, cwrite, cost = row
+            record["days"].append({
+              "date": day,
+              "messages": messages,
+              "sessions": sessions,
+              "input": inp,
+              "output": outp,
+              "reasoning": reasoning,
+              "cacheRead": cread,
+              "cacheWrite": cwrite,
+              "tokens": (inp or 0) + (outp or 0) + (reasoning or 0) + (cread or 0) + (cwrite or 0),
+              "cost": round(cost or 0.0, 4),
+            })
+
+          model_sql = """
+            SELECT COALESCE(json_extract(data,'$.model.providerID'),'?') || '/' ||
+                   COALESCE(json_extract(data,'$.model.id'),'?')       AS model,
+                   COUNT(*)                                               AS messages,
+                   COALESCE(SUM(json_extract(data,'$.tokens.input') +
+                                json_extract(data,'$.tokens.output') +
+                                json_extract(data,'$.tokens.reasoning') +
+                                json_extract(data,'$.tokens.cache.read') +
+                                json_extract(data,'$.tokens.cache.write')),0) AS tokens
+            FROM session_message
+            WHERE type = 'assistant'
+            GROUP BY model
+            ORDER BY tokens DESC
+            LIMIT 6
+          """
+          record["models"] = [
+            {"id": model, "messages": messages, "tokens": tokens}
+            for model, messages, tokens in conn.execute(model_sql)
+          ]
+
+          total_row = conn.execute(
+            """SELECT COUNT(*), COUNT(DISTINCT session_id),
+                      COALESCE(SUM(json_extract(data,'$.tokens.input')),0),
+                      COALESCE(SUM(json_extract(data,'$.tokens.output')),0),
+                      COALESCE(SUM(json_extract(data,'$.tokens.reasoning')),0),
+                      COALESCE(SUM(json_extract(data,'$.tokens.cache.read')),0),
+                      COALESCE(SUM(json_extract(data,'$.tokens.cache.write')),0),
+                      COALESCE(SUM(json_extract(data,'$.cost')),0)
+               FROM session_message WHERE type = 'assistant'"""
+          ).fetchone()
+          record["totals"] = total_row
+          normalize_totals(record)
+          select_window(record, now)
+          record["available"] = any(day["messages"] for day in record["days"])
+          return record
+    except sqlite3.Error:
+      record["days"] = []
+      record["models"] = []
+      record["totals"] = None
+
+    # Fall back to old schema
     day_sql = f"""
       SELECT date(time_created/1000,'unixepoch','localtime') AS day,
              COUNT(*)                                                   AS messages,
@@ -84,7 +160,7 @@ def collect_opencode(db_path):
         "reasoning": reasoning,
         "cacheRead": cread,
         "cacheWrite": cwrite,
-        "tokens": inp + outp + reasoning + cread + cwrite,
+        "tokens": (inp or 0) + (outp or 0) + (reasoning or 0) + (cread or 0) + (cwrite or 0),
         "cost": round(cost or 0.0, 4),
       })
 
