@@ -70,6 +70,11 @@ dsp_batch() {
   hyprctl --batch "$cmd" >/dev/null 2>&1
 }
 
+# True while a show or hide holds the transition lock. Events arrive while a
+# transition is still moving the window, and a handler that moved it as well
+# would fight the slide.
+transition_busy() { ! flock -n "$TRANSITION_LOCK" true 2>/dev/null; }
+
 # Wait for a rectangle the compositor will actually report, so a slide never
 # starts from a layout that is still catching up. Two pixels of slack rather
 # than exact equality: at a fractional scale Hyprland rounds a window's size to
@@ -316,6 +321,17 @@ drawer_geometry() {
   printf '%s %s %s %s' "$x" "$y" "$width" "$height"
 }
 
+# The rectangle the drawer was placed at, "X Y W H".
+#
+# Hyprland remembers a floating window's size across a tile/untile but not its
+# position: untiling re-centres it on the middle of the tiled rectangle. The
+# drawer is placed by this plugin, so it remembers its own rectangle and puts
+# itself back. A file, because the show that places the drawer and the watcher
+# that sees the untile are different processes.
+rect_memory() { printf '%s' "${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-drawer-rect"; }
+
+remember_rect() { printf '%s %s %s %s' "$1" "$2" "$3" "$4" >"$(rect_memory)" 2>/dev/null || true; }
+
 # ----------------------------------------------------------------------- state
 
 launch() {
@@ -556,6 +572,10 @@ show_locked() {
 
   dsp "hl.dsp.focus({ window = 'address:$(lua_str "$addr")' })"
   slide_window "$addr" "$x" "$((y - h - OFFSCREEN_PAD))" "$y" "$OPEN_MS"
+  # Where it landed, for the next tile/untile to come back to. Taken from the
+  # planned rectangle rather than read back: the slide has just put it there,
+  # and the compositor reports the same numbers modulo physical-pixel rounding.
+  remember_rect "$x" "$y" "$w" "$h"
   printf '%s' "$addr"
 }
 
@@ -638,6 +658,43 @@ focus_left_drawer() {
   hide
 }
 
+# Put the drawer back where it was when it floats again.
+#
+# Hyprland keeps a floating window's size across a tile/untile but not its
+# position: untiling re-centres it on the middle of the tiled rectangle, which
+# is somewhere across the screen from the drawer's spot. The rectangle from the
+# last show is remembered for exactly this.
+#
+# Only the float transition is acted on. Tiling leaves the window where the
+# user put it, and a transition in progress owns the rectangle itself: show()
+# re-floats a tiled window on its way to staging it, so acting on that event
+# would drag the drawer back on screen in the middle of its slide.
+floating_changed() {
+  local data="$1" live rect x y w h
+  (( ${data##*,} )) || return 0
+
+  live=$(window_address)
+  # The socket reports a bare hex address; hyprctl reports it 0x-prefixed.
+  [[ -n $live && "0x${data%%,*}" == "$live" ]] || return 0
+
+  transition_busy && return 0
+
+  rect=$(cat "$(rect_memory)" 2>/dev/null)
+  if [[ ! $rect =~ ^-?[0-9]+\ -?[0-9]+\ [0-9]+\ [0-9]+$ ]]; then
+    # Nothing remembered -- the window predates this, or its placement was
+    # never recorded. Fall back to the rectangle a show would choose.
+    rect=$(drawer_geometry "$(focused_monitor)") || return 0
+  fi
+  read -r x y w h <<<"$rect"
+
+  # Batched for the same reason staging is: a resize is anchored at the middle
+  # of the window, so moving afterwards would let the intermediate rectangle be
+  # drawn on its way across.
+  dsp_batch \
+    "hl.dsp.window.resize({ x = $w, y = $h, window = 'address:$(lua_str "$live")' })" \
+    "hl.dsp.window.move({ x = $x, y = $y, window = 'address:$(lua_str "$live")' })"
+}
+
 # Long-lived; the panel starts one whenever the drawer is running, and starts a
 # replacement if this one exits. It exits when its window closes, which Restart
 # does on purpose.
@@ -715,6 +772,7 @@ watch() {
   while IFS= read -r -u 8 event; do
     case $event in
       activewindowv2\>\>*) focus_left_drawer "${event#activewindowv2>>}" ;;
+      changefloatingmode\>\>*) floating_changed "${event#changefloatingmode>>}" ;;
       closewindow\>\>*) [[ -z $(window_address) ]] && exit 0 ;;
     esac
   done
