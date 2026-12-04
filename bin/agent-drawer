@@ -213,6 +213,37 @@ window_visible() {
   ((y >= top))
 }
 
+# Fullscreen overrides the rectangle we place, which is how the drawer ends up
+# spanning the screen and never appears to slide. Both the compositor's and the
+# client's fullscreen state matter here: Hyprland reports them separately.
+window_is_fullscreen() {
+  local addr="$1" value
+  value=$(clients_json | jq -r --arg a "$addr" '
+    [.[] | select(.address == $a)][0] as $w
+    | if ($w.fullscreen // 0) > 0 or ($w.fullscreenClient // 0) > 0 then 1 else 0 end
+  ' 2>/dev/null | head -1)
+  [[ ${value:-0} == 1 ]]
+}
+
+unfullscreen_window() {
+  local addr="$1"
+  window_is_fullscreen "$addr" || return 0
+  dsp "hl.dsp.window.fullscreen({ mode = 'fullscreen', action = 'unset', window = 'address:$(lua_str "$addr")' })"
+}
+
+# Whether the window is still at the rectangle a show placed it at. The same
+# two-pixel slack as await_rect covers fractional-scale rounding. A show that
+# finds a stale rectangle -- from an older version, or a manual fullscreen --
+# restages and slides instead of just taking focus.
+window_rect_matches() {
+  local addr="$1" wx="$2" wy="$3" ww="$4" wh="$5" rect rx ry rw rh
+  rect=$(window_rect "$addr") || return 1
+  [[ -n $rect ]] || return 1
+  read -r rx ry rw rh <<<"$rect"
+  ((rx >= wx - 2 && rx <= wx + 2 && ry >= wy - 2 && ry <= wy + 2 &&
+    rw >= ww - 2 && rw <= ww + 2 && rh >= wh - 2 && rh <= wh + 2))
+}
+
 # -------------------------------------------------------------------- geometry
 
 # Drawer size comes from the plugin's shell.json entry so the bar popup's
@@ -243,16 +274,25 @@ config_size() {
   done
 }
 
-# Bottom edge of the menubar, read from the bar's layer-shell surface so a
-# theme that scales the bar with the font still places the drawer correctly.
+# Thickness of the menubar on a monitor, from Hyprland's reserved area.
+#
+# Omarchy's bar layer spans its whole screen and paints only a strip at the
+# top, so `hyprctl layers` reports xywh 0 0 <screen> <screen>. Reading that
+# height as the bar put the drawer below the bottom edge: the slide came up
+# from the bottom and the height clamp collapsed it to 200px. The monitor's
+# reserved area is the bar's real exclusive zone -- the same one tiled windows
+# use to clear it -- and stays correct when a theme scales the bar.
+#
+# Hyprland reports reserved as [left, top, right, bottom].
 bar_bottom() {
-  local line
-  line=$(hyprctl layers 2>/dev/null | grep 'namespace: omarchy-bar' | head -1)
-  local y h
-  y=$(sed -n 's/.*xywh: \(-*[0-9]*\) \(-*[0-9]*\) \(-*[0-9]*\) \(-*[0-9]*\).*/\2/p' <<<"$line")
-  h=$(sed -n 's/.*xywh: \(-*[0-9]*\) \(-*[0-9]*\) \(-*[0-9]*\) \(-*[0-9]*\).*/\4/p' <<<"$line")
-  [[ -n $y && -n $h ]] || return 1
-  printf '%s' "$((y + h))"
+  local mon="$1" reserved
+  reserved=$(monitors_json | jq -r --arg m "$mon" '
+    ([.[] | select(.name == $m)][0] // .[0]).reserved[1] // 0
+  ' 2>/dev/null)
+  # A hidden bar reserves nothing. Keep the old small clearance so a bar that
+  # reappears while the drawer is open does not cover its top edge.
+  [[ -n $reserved && $reserved -gt 0 ]] || reserved=26
+  printf '%s' "$reserved"
 }
 
 clamp() {
@@ -287,8 +327,8 @@ drawer_geometry() {
   [[ -n $mx && -n $my && -n $mw && -n $mh && $mw -gt 0 && $mh -gt 0 ]] || return 1
 
   local top
-  top=$(bar_bottom) || top=$((my + 26))
-  top=$((top + GAP))
+  top=$(bar_bottom "$mon") || top=26
+  top=$((my + top + GAP))
 
   local sizes cfg_w cfg_h pct_w pct_h width height
   sizes=$(config_size)
@@ -467,6 +507,8 @@ stage_offscreen() {
   local off=$((y - h - OFFSCREEN_PAD))
 
   float_window "$addr"
+  # A fullscreen window ignores move and resize, so no slide can reach it.
+  unfullscreen_window "$addr"
 
   local ws here
   ws=$(focused_monitor_record | jq -r '.activeWorkspace.id // empty' 2>/dev/null)
@@ -551,9 +593,12 @@ show_locked() {
     fi
   fi
 
-  if [[ -n $addr ]] && window_visible "$addr"; then
-    # Already open and matches the current launcher. Replaying the slide would
-    # yank it off screen and bring it back for no reason, so just take the focus.
+  if [[ -n $addr ]] && window_visible "$addr" &&
+     ! window_is_fullscreen "$addr" && window_rect_matches "$addr" "$x" "$y" "$w" "$h"; then
+    # Already open in the right place and running the current launcher.
+    # Replaying the slide would yank it off screen and bring it back for no
+    # reason, so just take the focus. A stale or fullscreen rectangle is not
+    # "in the right place" -- it has to be restaged before the slide.
     dsp "hl.dsp.focus({ window = 'address:$(lua_str "$addr")' })"
     printf '%s' "$addr"
     return 0
