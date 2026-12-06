@@ -78,12 +78,22 @@ Panel {
     return usage.formatTokenCount(Number(day.tokens || 0))
   }
 
+  function isOpenCode() {
+    var record = usage.record
+    return !!record && String(record.agentId || "") === "opencode"
+  }
+
   function todayDetail() {
     var record = usage.record
     var day = record && record.today ? record.today : null
     if (!day) return ""
-    return Number(day.messages || 0) + " replies · "
-      + Number(day.sessions || 0) + " session" + (Number(day.sessions || 0) === 1 ? "" : "s")
+    if (root.isOpenCode()) {
+      return Number(day.messages || 0) + " replies · "
+        + Number(day.sessions || 0) + " session" + (Number(day.sessions || 0) === 1 ? "" : "s")
+    }
+    var prompts = record ? Number(record.todayPrompts || 0) : 0
+    if (prompts > 0) return prompts + " prompt" + (prompts === 1 ? "" : "s") + " today"
+    return "No prompts today"
   }
 
   function weekLabel() {
@@ -97,15 +107,22 @@ Panel {
     var record = usage.record
     var week = record && record.week ? record.week : null
     if (!week) return ""
-    return Number(week.messages || 0) + " replies · last 7 days"
+    if (root.isOpenCode())
+      return Number(week.messages || 0) + " replies · last 7 days"
+    var prompts = record ? Number(record.totalPrompts || 0) : 0
+    if (prompts > 0) return prompts + " prompt" + (prompts === 1 ? "" : "s") + " this week"
+    return "last 7 days"
   }
 
   function allTimeDetail() {
     var totals = usage.record ? usage.record.totals : null
     var all = usage.record ? usage.record.allTime : null
-    if (all && Number(all.sessions || 0) > 0)
-      return usage.formatTokenCount(Number(all.messages || 0)) + " replies · "
+    if (all && Number(all.sessions || 0) > 0) {
+      var count = Number(all.messages || 0)
+      var noun = root.isOpenCode() ? "replies" : "prompts"
+      return usage.formatTokenCount(count) + " " + noun + " · "
         + Number(all.sessions || 0) + " sessions since " + Number(all.days || 0) + " active days"
+    }
     if (totals) return usage.formatTokenCount(Number(totals.tokens || 0)) + " tokens all time"
     return ""
   }
@@ -145,17 +162,18 @@ Panel {
     if (!day) return ""
     var parsed = new Date(String(day.date) + "T00:00:00")
     var label = isNaN(parsed.getTime()) ? String(day.date) : dayName(day.date)
-    return label + " · " + usage.formatTokenCount(Number(day.tokens || 0)) + " tokens"
-      + " · " + Number(day.messages || 0) + " replies"
+    var detail = label + " · " + usage.formatTokenCount(Number(day.tokens || 0)) + " tokens"
+    if (root.isOpenCode())
+      detail += " · " + Number(day.messages || 0) + " replies"
+    return detail
   }
 
   function modelTooltip(row) {
     if (!row) return ""
-    var record = usage.record
-    var day = record && record.today ? record.today : null
-    if (!day) return ""
-    return Number(row.messages || 0) + " replies · "
-      + usage.formatTokenCount(Number(row.tokens || 0)) + " tokens all time"
+    var tokens = usage.formatTokenCount(Number(row.tokens || 0)) + " tokens"
+    if (root.isOpenCode())
+      return Number(row.messages || 0) + " replies · " + tokens + " all time"
+    return tokens + " all time"
   }
 
   function drawerStateText() {

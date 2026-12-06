@@ -23,8 +23,9 @@ entirely.
   workspace instead of closing it, so long-running agent sessions survive.
 - **Percentage sizing.** Width and height are percentages of the focused
   monitor, so the same setting looks right on any display.
-- **Token usage.** Daily and weekly token counts, broken down by model, read
-  from OpenCode's own local database.
+- **Token usage.** Daily and weekly token counts, broken down by model. OpenCode
+  is read from its local database; other agents use Omarchy's shared usage
+  records when available.
 - **Configurable shortcut.** Set the toggle combo in the panel; the binding is
   written to a clearly marked region of your Hyprland config so it survives
   reloads.
@@ -54,6 +55,24 @@ omarchy bar put agent-drawer
 ```
 
 The widget is live immediately — no shell restart is needed after that.
+
+### Omarchy 4.6+ (hyprbars titlebars)
+
+Starting with Omarchy 4.6, floating windows get a hyprbars titlebar by default.
+That titlebar replaces the drawer’s top border. To keep the drawer rendering
+correctly, add this rule to `~/.config/hypr/hyprland.lua` (next to your other
+`o.window(...)` rules):
+
+```lua
+-- Opt the agent drawer out of Omarchy hyprbars so its top border renders.
+hl.window_rule({
+  match = { class = "org.omarchy.agent-drawer" },
+  ["hyprbars:no_bar"] = true,
+})
+```
+
+Reload Hyprland config after saving (`hyprctl reload`). This only affects the
+agent drawer window.
 
 ## Usage
 
@@ -156,9 +175,14 @@ something important stops working afterwards, that is usually why.
 
 ## How usage is read
 
-Token counts come from OpenCode's own local SQLite database, so they cost
-nothing extra and reflect real usage. The count includes cache reads, which
-dominate a typical day's total.
+For OpenCode, token counts come from OpenCode's local SQLite database, so they
+cost nothing extra and reflect real usage. The count includes cache reads,
+which dominate a typical day's total.
+
+For any other default agent, the drawer reads the shared usage record that
+Omarchy maintains under `~/.local/state/omarchy/agents/usage/<agent>.json`.
+Agents with no Omarchy usage collector still open in the drawer, but the panel
+will show no usage data until Omarchy records it.
 
 ## Troubleshooting
 

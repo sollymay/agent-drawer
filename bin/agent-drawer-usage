@@ -351,6 +351,20 @@ def select_window(record, now):
   record["week"]["to"] = record["days"][-1]["date"]
 
 
+# Some Omarchy default-agent IDs don't match their usage record filename.
+USAGE_RECORD_ALIASES = {
+  "cursor-agent": "cursor",
+  "dsh": "deepseek",
+  "mcode": "minimax",
+  "oh-my-pi": "omp",
+  "ori": "openrouter",
+}
+
+
+def usage_record_name(agent):
+  return USAGE_RECORD_ALIASES.get(agent, agent)
+
+
 def main():
   agent = default_agent()
   if agent == "opencode":
@@ -358,7 +372,8 @@ def main():
     record = collect_opencode(db)
   else:
     state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
-    record = collect_from_omarchy_record(agent, state / "omarchy" / "agents" / "usage" / f"{agent}.json")
+    record_name = usage_record_name(agent)
+    record = collect_from_omarchy_record(agent, state / "omarchy" / "agents" / "usage" / f"{record_name}.json")
 
   # Write through a temp file so a reader never sees a half-written record,
   # and print the same bytes to stdout for callers that just want the JSON.
