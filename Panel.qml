@@ -294,6 +294,55 @@ Panel {
     return window ? Number(window.percent) : -1
   }
 
+  // The traffic-light tier a window's fill belongs to. The user's brackets:
+  // green below 35, yellow through 85, red above. Invalid input reads green —
+  // the calmest wrong answer, and one limitWindows never produces anyway.
+  function limitTier(percent) {
+    var p = Number(percent)
+    if (!isFinite(p) || p < 0.35) return "green"
+    if (p <= 0.85) return "yellow"
+    return "red"
+  }
+
+  // The theme's own green, which the shell's colour API does not expose:
+  // Color.qml derives urgent from red and warning from yellow, but nothing
+  // carries green. Read the same file it reads, the same way, so a theme
+  // switch re-parses it live; anything that is not #rrggbb is ignored.
+  readonly property string themeColorsPath: (Quickshell.env("XDG_STATE_HOME")
+    || Quickshell.env("HOME") + "/.local/state") + "/omarchy/current/theme/colors.toml"
+  property string themeGreenRaw: ""
+
+  FileView {
+    id: themeColors
+    path: root.themeColorsPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      var lines = String(text()).split("\n")
+      root.themeGreenRaw = ""
+      for (var i = 0; i < lines.length; i++) {
+        var match = lines[i].match(/^\s*(green|color2)\s*=\s*["']?(#[0-9A-Fa-f]{6})["']?\s*(?:#.*)?$/)
+        if (match) { root.themeGreenRaw = match[2]; break }
+      }
+    }
+    onLoadFailed: root.themeGreenRaw = ""
+  }
+
+  function limitTierColor(percent) {
+    var tier = root.limitTier(percent)
+    if (tier === "red") return Color.urgent
+    if (tier === "yellow") return Color.warning
+    if (root.themeGreenRaw !== "") {
+      var hex = root.themeGreenRaw
+      return Qt.rgba(parseInt(hex.slice(1, 3), 16) / 255,
+                     parseInt(hex.slice(3, 5), 16) / 255,
+                     parseInt(hex.slice(5, 7), 16) / 255, 1)
+    }
+    // A theme with no green of its own falls back to the theme's identity
+    // colour rather than a hardcoded one.
+    return Color.accent
+  }
+
   // `provider/model` from the collector, reduced to the model half so a row
   // reads "big-pickle" rather than "opencode/big-pickle".
   function modelName(row) {
@@ -847,8 +896,11 @@ Panel {
       text: root.barStatsText()
       // Dimmed against the foreground so the count reads as a readout beside the
       // button rather than as a second control. It takes the active tint while
-      // the drawer is open: the icon is a fixed-colour asset and cannot.
-      color: button.active && button.useActiveColor ? button.activeColor : root.dim
+      // the drawer is open: the icon is a fixed-colour asset and cannot. While
+      // it shows a limit it takes the window's tier colour instead.
+      color: root.statsView() === "limits" && root.barLimitPercent() >= 0
+        ? root.limitTierColor(root.barLimitPercent())
+        : (button.active && button.useActiveColor ? button.activeColor : root.dim)
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
       // Row places children by their top edge, so centre the text against the
@@ -1609,14 +1661,16 @@ Panel {
   }
 
   // One limit window: label, a spent-fraction meter in the day chart's
-  // shapes, and the percent with the time left until it resets. Urgent at
-  // 90%: that is the window about to stop the next prompt. The exact percent
-  // and the absolute reset time ride the tooltip.
+  // shapes, and the percent with the time left until it resets. The colours
+  // are the window's tier — green under 35%, yellow through 85%, red above —
+  // so a filling window announces itself before it stops the next prompt.
+  // The exact percent and the absolute reset time ride the tooltip.
   component LimitRow: Item {
     id: limitRow
     property var window: null
-    readonly property bool alarming: window ? Number(window.percent) >= 0.9 : false
-    readonly property real fill: root.clamp(window ? Number(window.percent) : 0, 0, 1)
+    readonly property real percent: root.clamp(window ? Number(window.percent) : 0, 0, 1)
+    readonly property color tierColor: root.limitTierColor(limitRow.percent)
+    readonly property bool red: root.limitTier(limitRow.percent) === "red"
 
     implicitHeight: Math.max(limitLabel.implicitHeight, limitValue.implicitHeight) + Style.spacing.sm
 
@@ -1649,8 +1703,8 @@ Panel {
         anchors.verticalCenter: parent.verticalCenter
         height: parent.height
         radius: parent.radius
-        width: parent.width * limitRow.fill
-        color: limitRow.alarming ? root.urgent : root.foreground
+        width: parent.width * limitRow.percent
+        color: limitRow.tierColor
 
         Behavior on width {
           NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
@@ -1676,10 +1730,10 @@ Panel {
         var reset = root.limitResetText(Number(limitRow.window.resetMs))
         return reset !== "" ? pct + "% · " + reset : pct + "%"
       }
-      color: limitRow.alarming ? root.urgent : root.dim
+      color: limitRow.tierColor
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
-      font.bold: limitRow.alarming
+      font.bold: limitRow.red
       horizontalAlignment: Text.AlignRight
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter

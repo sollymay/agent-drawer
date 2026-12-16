@@ -37,7 +37,7 @@ const NAMES = [
   "statsView", "limitWindows", "limitResetText", "limitResetClock",
   "relativeAgoText", "limitTooltip", "barStatsText", "barCountTooltip",
   "barLimitChoice", "chooseBarLimit", "windowButtonLabel", "barLimitOptions",
-  "displayBarWindow",
+  "displayBarWindow", "limitTier",
 ];
 const extracted = NAMES.map((name) => extractFunction(panelSource, name)).join("\n");
 const factory = new Function(
@@ -200,6 +200,17 @@ check(
   check("choosing the current window writes nothing", chooser.writes.length, 0);
   chooser.chooseBarLimit("Rolling (5h)");
   check("choosing another window writes the setting", chooser.writes[0].join("="), "barLimit=Rolling (5h)");
+}
+
+// Task 2: tier thresholds. Green below 35%, yellow through 85%, red above.
+{
+  const api = makeApi(null);
+  check("34.9% is green", api.limitTier(0.349), "green");
+  check("35% is yellow", api.limitTier(0.35), "yellow");
+  check("85% is yellow", api.limitTier(0.85), "yellow");
+  check("85.1% is red", api.limitTier(0.86), "red");
+  check("negative reads green", api.limitTier(-1), "green");
+  check("invalid reads green", api.limitTier(NaN), "green");
 }
 
 if (failures.length > 0) {
