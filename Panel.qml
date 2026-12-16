@@ -28,6 +28,18 @@ Panel {
 
   property bool cursorActive: false
 
+  // The panel's clock. Limit countdowns read from it rather than calling
+  // Date.now() inline, so a tick re-renders them; the timer below runs only
+  // while the panel is open and there is something to count down.
+  property real nowMs: Date.now()
+
+  Timer {
+    interval: 60000
+    running: root.opened && limitsSection.visible
+    repeat: true
+    onTriggered: root.nowMs = Date.now()
+  }
+
   Usage {
     id: usage
     settings: root.settings
@@ -127,6 +139,102 @@ Panel {
     return ""
   }
 
+  // ------------------------------------------------------------------ limits
+
+  // What the stats area and the bar readout show. One setting, so the panel's
+  // selector and the count text's right click can never disagree with each
+  // other or with what the bar says.
+  function statsView() {
+    return String(root.setting("statsView", "tokens")) === "limits" ? "limits" : "tokens"
+  }
+
+  // The record's limit windows, in collector order (5-hour, weekly, monthly).
+  // A window whose reset has passed shows empty rather than negative: the
+  // record carries a fraction of the window spent, and a past reset means the
+  // window has opened again, not that it is fuller than full.
+  function limitWindows() {
+    var raw = usage.record && usage.record.limits ? usage.record.limits : []
+    var out = []
+    for (var i = 0; i < raw.length; i++) {
+      var entry = raw[i] || {}
+      var percent = Number(entry.percent)
+      if (!isFinite(percent) || percent < 0) continue
+      var resetMs = new Date(String(entry.resetsAt || "")).getTime()
+      var expired = isFinite(resetMs) && resetMs <= root.nowMs
+      out.push({
+        label: String(entry.label || ""),
+        percent: expired ? 0 : percent,
+        resetMs: expired || !isFinite(resetMs) ? 0 : resetMs,
+      })
+    }
+    return out
+  }
+
+  // "12h 34m" style countdown against the panel's own clock. Empty when there
+  // is nothing in the future to count down to.
+  function limitResetText(resetMs) {
+    var ms = Number(resetMs) - root.nowMs
+    if (!(ms > 0)) return ""
+    var minutes = Math.max(1, Math.floor(ms / 60000))
+    var hours = Math.floor(minutes / 60)
+    var days = Math.floor(hours / 24)
+    if (days > 0) return days + "d " + (hours % 24) + "h"
+    if (hours > 0) return hours + "h " + (minutes % 60) + "m"
+    return minutes + "m"
+  }
+
+  // The absolute moment a window reopens, local time, for tooltips.
+  function limitResetClock(resetMs) {
+    var date = new Date(Number(resetMs))
+    if (isNaN(date.getTime())) return ""
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    function pad(n) { return String(n).padStart(2, "0") }
+    return date.getDate() + " " + months[date.getMonth()] + " "
+      + pad(date.getHours()) + ":" + pad(date.getMinutes())
+  }
+
+  // "3 h ago" style age, for the stale note.
+  function relativeAgoText(thenMs) {
+    var ms = root.nowMs - Number(thenMs)
+    if (!(ms > 0)) return "just now"
+    var minutes = Math.floor(ms / 60000)
+    if (minutes < 1) return "just now"
+    if (minutes < 60) return minutes + " min ago"
+    var hours = Math.floor(minutes / 60)
+    if (hours < 24) return hours + " h ago"
+    return Math.floor(hours / 24) + " d ago"
+  }
+
+  function limitTooltip(window) {
+    if (!window) return ""
+    var line = Math.round(Number(window.percent) * 100) + "% used"
+    var clock = root.limitResetClock(Number(window.resetMs))
+    if (clock !== "") line += " · resets " + clock
+    var lines = [line]
+    var record = usage.record
+    // Kept numbers, not live ones: say so rather than let a stale percent
+    // read as the window's state right now.
+    if (record && record.limitsStale === true) {
+      var fetchedAt = Number(record.limitsFetchedAt || 0)
+      lines.push("Limits last updated " + (fetchedAt > 0 ? root.relativeAgoText(fetchedAt) : "a while ago"))
+    }
+    return lines.join("\n")
+  }
+
+  function limitsEmptyText() {
+    if (!usage.record) return usage.loading ? "Reading usage…" : "No limit data yet."
+    if (usage.loading) return "Reading usage…"
+    return root.agentName() + " has no limit windows recorded. Omarchy's agents panel fetches them when it runs."
+  }
+
+  // The plan the windows belong to, when the record says one: the tier is
+  // what sizes the limits, so it rides beside the header rather than the hero.
+  function limitTierText() {
+    var tier = String(root.field(usage.record, "tierLabel", ""))
+    return tier !== "" ? tier + " plan" : ""
+  }
+
   // `provider/model` from the collector, reduced to the model half so a row
   // reads "big-pickle" rather than "opencode/big-pickle".
   function modelName(row) {
@@ -224,6 +332,13 @@ Panel {
     { value: "herdr", label: "Herdr", tooltip: "Your persistent Herdr session. Its server keeps the panes running even after this window closes." }
   ]
 
+  // The two things the stats area can show. Written through the same setting
+  // the bar readout follows, so a choice here is a choice there too.
+  readonly property var statsViewOptions: [
+    { value: "tokens", label: "Usage", tooltip: "Today's and this week's tokens, by day and model." },
+    { value: "limits", label: "Limits", tooltip: "How full the 5-hour, weekly and monthly limit windows are." }
+  ]
+
   function launcher() {
     return String(root.setting("launcher", "agent")) === "herdr" ? "herdr" : "agent"
   }
@@ -234,6 +349,11 @@ Panel {
   function chooseLauncher(value) {
     if (value === root.launcher()) return
     root.writeStringSetting("launcher", value)
+  }
+
+  function chooseStatsView(value) {
+    if (value === root.statsView()) return
+    root.writeStringSetting("statsView", value)
   }
 
   Process {
@@ -569,6 +689,7 @@ Panel {
       return
     }
     cursorActive = false
+    root.nowMs = Date.now()
     usage.refresh()
     drawer.pollStatus()
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
@@ -724,8 +845,34 @@ Panel {
             fontFamily: root.fontFamily
           }
 
+          // ---------- Usage / Limits ----------
+          // What the stats area below shows. One setting with the bar
+          // readout, so the two can never disagree.
+          Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: Style.spacing.md
+
+            Repeater {
+              model: root.statsViewOptions
+
+              Button {
+                required property var modelData
+                text: modelData.label
+                tooltipText: modelData.tooltip
+                selected: root.statsView() === modelData.value
+                hasCursor: root.cursorActive
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                onClicked: root.chooseStatsView(modelData.value)
+              }
+            }
+          }
+
           // ---------- Today / this week ----------
           Row {
+            visible: root.statsView() === "tokens"
             width: parent.width
             spacing: Style.spacing.md
 
@@ -752,7 +899,8 @@ Panel {
           // why. Either way it replaces the charts rather than showing zeros.
           Text {
             textFormat: Text.PlainText
-            visible: !usage.hasRecord || usage.record.available === false
+            visible: root.statsView() === "tokens"
+              && (!usage.hasRecord || usage.record.available === false)
             width: parent.width
             topPadding: Style.space(8)
             text: root.emptyText()
@@ -763,6 +911,68 @@ Panel {
             wrapMode: Text.WordWrap
           }
 
+          // ---------- Limits ----------
+          PanelSeparator {
+            visible: limitsSection.visible
+            foreground: root.foreground
+          }
+
+          Column {
+            id: limitsSection
+            visible: root.statsView() === "limits"
+            width: parent.width
+            spacing: Style.space(8)
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(limitsHeader.implicitHeight, limitsTier.implicitHeight)
+
+              PanelSectionHeader {
+                id: limitsHeader
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: "LIMITS"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              Text {
+                id: limitsTier
+                textFormat: Text.PlainText
+                visible: text !== ""
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.limitTierText()
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: root.limitWindows().length === 0
+              width: parent.width
+              topPadding: Style.space(8)
+              text: root.limitsEmptyText()
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              horizontalAlignment: Text.AlignHCenter
+              wrapMode: Text.WordWrap
+            }
+
+            Repeater {
+              model: root.limitWindows()
+
+              LimitRow {
+                required property var modelData
+                window: modelData
+                width: limitsSection.width
+              }
+            }
+          }
+
           // ---------- Tokens by day ----------
           PanelSeparator {
             visible: chart.visible
@@ -771,7 +981,7 @@ Panel {
 
           Column {
             id: chart
-            visible: usage.hasRecord && usage.record.available === true
+            visible: usage.hasRecord && usage.record.available === true && root.statsView() === "tokens"
             width: parent.width
             spacing: Style.space(8)
 
@@ -807,6 +1017,7 @@ Panel {
           Column {
             id: modelSection
             visible: usage.hasRecord && usage.record.models && usage.record.models.length > 0
+              && root.statsView() === "tokens"
             width: parent.width
             spacing: Style.space(8)
 
@@ -1269,6 +1480,98 @@ Panel {
     PanelToolTip {
       visible: modelHover.containsMouse
       text: root.modelTooltip(modelRow.row)
+      fontFamily: root.fontFamily
+    }
+  }
+
+  // One limit window: label, a spent-fraction meter in the day chart's
+  // shapes, and the percent with the time left until it resets. Urgent at
+  // 90%: that is the window about to stop the next prompt. The exact percent
+  // and the absolute reset time ride the tooltip.
+  component LimitRow: Item {
+    id: limitRow
+    property var window: null
+    readonly property bool alarming: window ? Number(window.percent) >= 0.9 : false
+    readonly property real fill: root.clamp(window ? Number(window.percent) : 0, 0, 1)
+
+    implicitHeight: Math.max(limitLabel.implicitHeight, limitValue.implicitHeight) + Style.spacing.sm
+
+    Text {
+      id: limitLabel
+      textFormat: Text.PlainText
+      text: limitRow.window ? String(limitRow.window.label || "") : ""
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+      elide: Text.ElideRight
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      width: Style.space(84)
+    }
+
+    Rectangle {
+      id: limitTrack
+      anchors.left: limitLabel.right
+      anchors.right: limitValue.left
+      anchors.leftMargin: Style.space(8)
+      anchors.rightMargin: Style.space(10)
+      anchors.verticalCenter: parent.verticalCenter
+      height: Math.max(Style.space(4), Math.round(Style.spacing.controlHeight * 0.14))
+      radius: height / 2
+      color: root.track
+
+      Rectangle {
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        height: parent.height
+        radius: parent.radius
+        width: parent.width * limitRow.fill
+        color: limitRow.alarming ? root.urgent : root.foreground
+
+        Behavior on width {
+          NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
+        }
+      }
+    }
+
+    // Sized to the widest value ("100% · 31d 1h") so every meter ends in the
+    // same place.
+    TextMetrics {
+      id: limitValueMetrics
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+      text: "100% · 31d 1h"
+    }
+
+    Text {
+      id: limitValue
+      textFormat: Text.PlainText
+      text: {
+        if (!limitRow.window) return ""
+        var pct = Math.round(Number(limitRow.window.percent) * 100)
+        var reset = root.limitResetText(Number(limitRow.window.resetMs))
+        return reset !== "" ? pct + "% · " + reset : pct + "%"
+      }
+      color: limitRow.alarming ? root.urgent : root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+      font.bold: limitRow.alarming
+      horizontalAlignment: Text.AlignRight
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      width: Math.ceil(limitValueMetrics.advanceWidth)
+    }
+
+    MouseArea {
+      id: limitHover
+      anchors.fill: parent
+      hoverEnabled: true
+      acceptedButtons: Qt.NoButton
+    }
+
+    PanelToolTip {
+      visible: limitHover.containsMouse
+      text: root.limitTooltip(limitRow.window)
       fontFamily: root.fontFamily
     }
   }

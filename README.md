@@ -26,6 +26,9 @@ entirely.
 - **Token usage.** Daily and weekly token counts, broken down by model. OpenCode
   is read from its local database; other agents use Omarchy's shared usage
   records when available.
+- **Limit windows.** How full the 5-hour, weekly and monthly windows are, with
+  reset times — flip the panel between Usage and Limits, or right-click the
+  bar count.
 - **Configurable shortcut.** Set the toggle combo in the panel; the binding is
   written to a clearly marked region of your Hyprland config so it survives
   reloads.
