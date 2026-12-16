@@ -705,18 +705,19 @@ hide() { (
 hide_locked() {
   local addr rect x y w h
   addr=$(window_address)
-  [[ -n $addr ]] || return 0
-  window_visible "$addr" || return 0
-
   # Straight up and off screen, and that is the whole transition. There is no
   # second step to park it somewhere afterwards, so there is no second step to
   # jump.
-  if rect=$(window_rect "$addr") && [[ -n $rect ]]; then
-    read -r x y w h <<<"$rect"
-    slide_window "$addr" "$x" "$y" "$((y - h - OFFSCREEN_PAD))" "$CLOSE_MS"
+  if [[ -n $addr ]] && window_visible "$addr"; then
+    if rect=$(window_rect "$addr") && [[ -n $rect ]]; then
+      read -r x y w h <<<"$rect"
+      slide_window "$addr" "$x" "$y" "$((y - h - OFFSCREEN_PAD))" "$CLOSE_MS"
+    fi
+    restore_focus "$addr"
   fi
-  restore_focus "$addr"
-  # Whatever fullscreen the drawer borrowed on its way in goes back now.
+  # Whatever fullscreen the drawer borrowed on its way in goes back now --
+  # including when its own window is gone entirely, so a launch that failed
+  # after the borrow never strands the covering window maximized.
   give_back_fullscreen
 }
 
