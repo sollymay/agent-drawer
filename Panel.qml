@@ -242,6 +242,58 @@ Panel {
     return tier !== "" ? tier + " plan" : ""
   }
 
+  // Which window the bar count shows: "auto" (the fullest) or a window's
+  // label, pinned from the limits view. Label-keyed so the choice survives
+  // agent switches; a label that vanishes falls back to auto.
+  function barLimitChoice() {
+    return String(root.setting("barLimit", "auto"))
+  }
+
+  function chooseBarLimit(value) {
+    if (value === root.barLimitChoice()) return
+    root.writeStringSetting("barLimit", value)
+  }
+
+  // Button-length label: the parenthetical is detail the row already shows,
+  // and "Rolling" fits where "Rolling (5h)" crowds.
+  function windowButtonLabel(label) {
+    var plain = String(label || "").replace(/\s*\(.*\)\s*/, "").trim()
+    return plain === "" ? "Limit" : plain
+  }
+
+  function barLimitOptions() {
+    var options = [{ value: "auto", label: "Auto" }]
+    var windows = root.limitWindows(Date.now())
+    for (var i = 0; i < windows.length; i++)
+      options.push({ value: windows[i].label, label: root.windowButtonLabel(windows[i].label) })
+    return options
+  }
+
+  // The window the bar answers for: the pinned one when the record still has
+  // it, else the fullest — the one that stops the next prompt.
+  function displayBarWindow(windows) {
+    if (!windows || !windows.length) return null
+    var choice = root.barLimitChoice()
+    if (choice !== "auto") {
+      for (var i = 0; i < windows.length; i++) {
+        if (windows[i].label === choice) return windows[i]
+      }
+    }
+    var best = windows[0]
+    for (var j = 1; j < windows.length; j++) {
+      if (Number(windows[j].percent) > Number(best.percent)) best = windows[j]
+    }
+    return best
+  }
+
+  // The displayed window's percent, for the count's tier colour. -1 when the
+  // bar is not showing a limit at all.
+  function barLimitPercent() {
+    if (root.statsView() !== "limits") return -1
+    var window = root.displayBarWindow(root.limitWindows(Date.now()))
+    return window ? Number(window.percent) : -1
+  }
+
   // `provider/model` from the collector, reduced to the model half so a row
   // reads "big-pickle" rather than "opencode/big-pickle".
   function modelName(row) {
@@ -655,9 +707,9 @@ Panel {
   function barStatsText() {
     var record = usage.record
     if (root.statsView() === "limits") {
-      var windows = root.limitWindows(Date.now())
-      if (!windows.length) return usage.loading ? "" : "—"
-      return root.limitSummary(windows)
+      var window = root.displayBarWindow(root.limitWindows(Date.now()))
+      if (!window) return usage.loading ? "" : "—"
+      return Math.round(Number(window.percent) * 100) + "%"
     }
     var today = record ? record.today : null
     if (!today) return usage.loading ? "" : "—"
@@ -665,27 +717,22 @@ Panel {
   }
 
   // What hovering the count explains: the number's meaning and the flip.
+  // A pinned window the record no longer has is not named — the bar is
+  // showing the fullest, and the tooltip says what is true on screen.
   function barCountTooltip() {
-    return root.statsView() === "limits"
-      ? "Fullest limit window. Right click to flip to tokens."
-      : "Tokens used today. Right click to flip to limit windows."
+    if (root.statsView() === "limits") {
+      var window = root.displayBarWindow(root.limitWindows(Date.now()))
+      if (window && root.barLimitChoice() === window.label)
+        return root.windowButtonLabel(window.label) + " limit. Right click to flip to tokens."
+      return "Fullest limit window. Right click to flip to tokens."
+    }
+    return "Tokens used today. Right click to flip to limit windows."
   }
 
   // Right click on the count flips the view: the same setting the panel's
   // selector writes, so the bar and the panel can never disagree.
   function flipStatsView() {
     root.writeStringSetting("statsView", root.statsView() === "tokens" ? "limits" : "tokens")
-  }
-
-  // Providers report how much of a window is spent, not a token allowance, so
-  // there is no used/limit fraction to print. The window nearest its ceiling is
-  // the one worth the space; the popup names them all.
-  function limitSummary(limits) {
-    var worst = limits[0]
-    for (var i = 1; i < limits.length; i++) {
-      if (Number(limits[i].percent || 0) > Number(worst.percent || 0)) worst = limits[i]
-    }
-    return Math.round(Number(worst.percent || 0) * 100) + "%"
   }
 
   // One set of button behaviour for the icon and the count beside it, so the
@@ -982,6 +1029,47 @@ Panel {
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
+              }
+            }
+
+            // Which window the bar count answers for. Auto keeps the
+            // fullest; a pin survives agent switches by label.
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(barLimitLabel.implicitHeight, barLimitChoiceRow.implicitHeight)
+
+              Text {
+                id: barLimitLabel
+                textFormat: Text.PlainText
+                text: "Bar shows"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+              }
+
+              Row {
+                id: barLimitChoiceRow
+                spacing: Style.space(6)
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+
+                Repeater {
+                  model: root.barLimitOptions()
+
+                  Button {
+                    required property var modelData
+                    text: modelData.label
+                    selected: root.barLimitChoice() === modelData.value
+                    hasCursor: root.cursorActive
+                    bordered: true
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    onClicked: root.chooseBarLimit(modelData.value)
+                  }
+                }
               }
             }
 

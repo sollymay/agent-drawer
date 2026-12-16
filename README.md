@@ -28,7 +28,8 @@ entirely.
   records when available.
 - **Limit windows.** How full the 5-hour, weekly and monthly windows are, with
   reset times — flip the panel between Usage and Limits, or right-click the
-  bar count.
+  bar count. Pick which window the bar count shows, or leave it on the
+  fullest.
 - **Configurable shortcut.** Set the toggle combo in the panel; the binding is
   written to a clearly marked region of your Hyprland config so it survives
   reloads.
@@ -111,6 +112,7 @@ All settings live in the panel, under the bar button's left click.
 | --- | --- | --- |
 | Launch | `Default agent` | `Default agent` or `Herdr`. Applies on Restart or the next launch |
 | Stats view | `Usage` | `Usage` or `Limits`; also flipped by right-clicking the bar count |
+| Bar shows | `auto` | Which limit window the bar count shows; also pickable in the limits view |
 | Usage refresh interval | `300`s | How often token counts are re-read |
 | Drawer width | `44`% | Of the focused monitor |
 | Drawer height | `50`% | Of the focused monitor |

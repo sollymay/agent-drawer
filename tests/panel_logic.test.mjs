@@ -35,7 +35,9 @@ function extractFunction(source, name) {
 
 const NAMES = [
   "statsView", "limitWindows", "limitResetText", "limitResetClock",
-  "relativeAgoText", "limitTooltip", "barStatsText", "limitSummary",
+  "relativeAgoText", "limitTooltip", "barStatsText", "barCountTooltip",
+  "barLimitChoice", "chooseBarLimit", "windowButtonLabel", "barLimitOptions",
+  "displayBarWindow",
 ];
 const extracted = NAMES.map((name) => extractFunction(panelSource, name)).join("\n");
 const factory = new Function(
@@ -44,10 +46,12 @@ const factory = new Function(
 );
 
 function makeApi(record, opts = {}) {
-  const settings = { statsView: opts.statsView };
+  const settings = { statsView: opts.statsView, barLimit: opts.barLimit };
   const root = {
     nowMs: FIXED_NOW,
     setting: (key, fallback) => (settings[key] !== undefined ? settings[key] : fallback),
+    writeStringSetting: (key, value) => { root.writes.push([key, value]); },
+    writes: [],
   };
   const usage = {
     record,
@@ -57,6 +61,7 @@ function makeApi(record, opts = {}) {
   };
   const api = factory(root, usage);
   Object.assign(root, api);
+  api.writes = root.writes;
   return api;
 }
 
@@ -126,6 +131,75 @@ check(
   const record = { limitsStale: true, limitsFetchedAt: FIXED_NOW - 7200000 };
   const tip = makeApi(record).limitTooltip({ label: "Weekly", percent: 0.2, resetMs: 0 });
   check("stale note says when limits were fetched", tip.split("\n")[1], "Limits last updated 2 h ago");
+}
+
+// Task 1: the bar shows a chosen window, and degrades honestly.
+{
+  const limits = [
+    { label: "Rolling (5h)", percent: 0.17, resetsAt: FUTURE },
+    { label: "Weekly (7-day)", percent: 0.26, resetsAt: FUTURE },
+    { label: "Monthly", percent: 0.13, resetsAt: FUTURE },
+  ];
+  check(
+    "a pinned window beats the fullest one",
+    makeApi({ limits }, { statsView: "limits", barLimit: "Rolling (5h)" }).barStatsText(),
+    "17%",
+  );
+  check(
+    "auto still shows the fullest window",
+    makeApi({ limits }, { statsView: "limits" }).barStatsText(),
+    "26%",
+  );
+  check(
+    "a pinned label absent from the record falls back to the fullest",
+    makeApi({ limits }, { statsView: "limits", barLimit: "Session" }).barStatsText(),
+    "26%",
+  );
+  check(
+    "a pinned expired window reads zero, not its stored percent",
+    makeApi(
+      { limits: [
+        { label: "Rolling (5h)", percent: 0.49, resetsAt: PAST },
+        { label: "Weekly (7-day)", percent: 0.22, resetsAt: FUTURE },
+      ] },
+      { statsView: "limits", barLimit: "Rolling (5h)" },
+    ).barStatsText(),
+    "0%",
+  );
+  const pinned = makeApi(
+    { limits: [
+      { label: "Rolling (5h)", percent: 0.17, resetsAt: FUTURE },
+      { label: "Weekly (7-day)", percent: 0.26, resetsAt: FUTURE },
+    ] },
+    { statsView: "limits", barLimit: "Rolling (5h)" },
+  );
+  check(
+    "displayBarWindow returns the pinned window itself",
+    pinned.displayBarWindow(pinned.limitWindows()).label,
+    "Rolling (5h)",
+  );
+  check(
+    "pinned tooltip names the window",
+    pinned.barCountTooltip(),
+    "Rolling limit. Right click to flip to tokens.",
+  );
+  check(
+    "auto tooltip names the fullest",
+    makeApi({ limits }, { statsView: "limits" }).barCountTooltip(),
+    "Fullest limit window. Right click to flip to tokens.",
+  );
+  check("button label trims the parenthetical", pinned.windowButtonLabel("Rolling (5h)"), "Rolling");
+  check("button label of nothing reads Limit", pinned.windowButtonLabel(""), "Limit");
+  check(
+    "options are auto plus the record's windows",
+    makeApi({ limits }, { statsView: "limits" }).barLimitOptions().map((o) => o.value).join("|"),
+    "auto|Rolling (5h)|Weekly (7-day)|Monthly",
+  );
+  const chooser = makeApi({ limits }, { statsView: "limits", barLimit: "Monthly" });
+  chooser.chooseBarLimit("Monthly");
+  check("choosing the current window writes nothing", chooser.writes.length, 0);
+  chooser.chooseBarLimit("Rolling (5h)");
+  check("choosing another window writes the setting", chooser.writes[0].join("="), "barLimit=Rolling (5h)");
 }
 
 if (failures.length > 0) {
