@@ -17,8 +17,12 @@ entirely.
 - **Runs your default agent or Herdr.** Pick one in the panel; Herdr attaches to
   the persistent session you already use, so the drawer becomes a view you can
   open and dismiss without disturbing the work.
-- **Floats over everything.** The drawer slides in above all windows on
-  whichever workspace you are on, in front of fullscreen apps.
+- **Floats over everything, fullscreen included.** The drawer slides in above
+  all windows on whichever workspace you are on. A true-fullscreen window
+  renders exclusively and would hide it, so the drawer borrows that window's
+  state while it is out: the window turns maximized — it keeps filling the
+  screen, and the bar reappears — and goes back to fullscreen when the drawer
+  hides. Re-fullscreened or closed in the meantime, it is left as you put it.
 - **Stays alive when hidden.** Hiding moves the window to an inactive special
   workspace instead of closing it, so long-running agent sessions survive.
 - **Percentage sizing.** Width and height are percentages of the focused
