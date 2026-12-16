@@ -152,7 +152,12 @@ Panel {
   // A window whose reset has passed shows empty rather than negative: the
   // record carries a fraction of the window spent, and a past reset means the
   // window has opened again, not that it is fuller than full.
-  function limitWindows() {
+  //
+  // The clock is a parameter because two surfaces read these on two clocks:
+  // the panel counts down against its own ticking `nowMs`, while the bar
+  // renders with the panel closed and needs the wall clock handed in.
+  function limitWindows(nowMs) {
+    var now = isFinite(Number(nowMs)) ? Number(nowMs) : root.nowMs
     var raw = usage.record && usage.record.limits ? usage.record.limits : []
     var out = []
     for (var i = 0; i < raw.length; i++) {
@@ -160,7 +165,7 @@ Panel {
       var percent = Number(entry.percent)
       if (!isFinite(percent) || percent < 0) continue
       var resetMs = new Date(String(entry.resetsAt || "")).getTime()
-      var expired = isFinite(resetMs) && resetMs <= root.nowMs
+      var expired = isFinite(resetMs) && resetMs <= now
       out.push({
         label: String(entry.label || ""),
         percent: expired ? 0 : percent,
@@ -183,8 +188,10 @@ Panel {
     return minutes + "m"
   }
 
-  // The absolute moment a window reopens, local time, for tooltips.
+  // The absolute moment a window reopens, local time, for tooltips. Nothing
+  // in the past — an expired window has reopened, so it has no clock to show.
   function limitResetClock(resetMs) {
+    if (!(Number(resetMs) > 0)) return ""
     var date = new Date(Number(resetMs))
     if (isNaN(date.getTime())) return ""
     var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -642,14 +649,15 @@ Panel {
   // What the count beside the icon says: the chosen view's headline number.
   // Tokens stay blank until the collector has answered, rather than 0, which
   // would claim the agent has never been used; limits fall back to the same
-  // em dash when the record has none. The fullest window is the one that
-  // stops the next prompt, so that is the percent worth the bar's space.
+  // em dash when the record has none. The bar and the panel share
+  // limitWindows(), so one window can never read two ways; the bar hands it
+  // the wall clock because the panel's own only ticks while it is open.
   function barStatsText() {
     var record = usage.record
     if (root.statsView() === "limits") {
-      var limits = record && record.limits ? record.limits : []
-      if (!limits.length) return usage.loading ? "" : "—"
-      return root.limitSummary(limits)
+      var windows = root.limitWindows(Date.now())
+      if (!windows.length) return usage.loading ? "" : "—"
+      return root.limitSummary(windows)
     }
     var today = record ? record.today : null
     if (!today) return usage.loading ? "" : "—"

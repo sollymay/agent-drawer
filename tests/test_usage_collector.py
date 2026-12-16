@@ -165,6 +165,25 @@ class TestOpenCodeMerge(IsolatedXdgTestCase):
         self.assertEqual(record["tierLabel"], "")
         self.assertEqual(record["statusText"], "")
 
+    def test_merge_skips_malformed_limit_entries(self):
+        # One bad window must not take the token counts down with it: the
+        # merge drops what it cannot read and keeps the rest.
+        self.write_shared_record("opencode", {
+            "limits": [
+                {"label": "Good", "percent": 0.5, "resetsAt": "2099-01-01T00:00:00.000Z"},
+                {"label": "Bad percent", "percent": "abc", "resetsAt": "whenever"},
+                "not even a dict",
+            ],
+            "limitsFetchedAt": "nope",
+        })
+        record = self.mod.empty_record("opencode", "OpenCode", "test")
+
+        self.mod.merge_shared_limits(record, "opencode")
+
+        self.assertEqual(len(record["limits"]), 1)
+        self.assertEqual(record["limits"][0]["label"], "Good")
+        self.assertEqual(record["limitsFetchedAt"], 0)
+
     def test_markup_label_passes_through_verbatim(self):
         label = "<img src=x>Weekly"
         self.write_shared_record("opencode", {

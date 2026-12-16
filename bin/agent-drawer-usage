@@ -206,16 +206,33 @@ def collect_opencode(db_path):
 
 
 def limits_from_source(source):
-  """The limit windows exactly as Omarchy's own agents panel reads them."""
-  return [
-    {
+  """The limit windows exactly as Omarchy's own agents panel reads them.
+
+  A window that will not coerce is skipped rather than allowed to fail the
+  whole record: one bad entry must not take the token counts down with it.
+  """
+  out = []
+  for entry in (source.get("limits") or []):
+    if not isinstance(entry, dict):
+      continue
+    try:
+      percent = float(entry.get("percent") or 0)
+    except (TypeError, ValueError):
+      continue
+    out.append({
       "label": str(entry.get("label") or ""),
-      "percent": float(entry.get("percent") or 0),
+      "percent": percent,
       "resetsAt": str(entry.get("resetsAt") or ""),
-    }
-    for entry in (source.get("limits") or [])
-    if isinstance(entry, dict)
-  ]
+    })
+  return out
+
+
+def safe_int(value):
+  """An int, or 0 for whatever would not read as one."""
+  try:
+    return int(value or 0)
+  except (TypeError, ValueError):
+    return 0
 
 
 def collect_from_omarchy_record(agent, record_path):
@@ -270,7 +287,7 @@ def collect_from_omarchy_record(agent, record_path):
   # token allowance, so there is no used/limit token ratio to hand the panel.
   record["limits"] = limits_from_source(source)
   record["limitsStale"] = bool(source.get("limitsStale"))
-  record["limitsFetchedAt"] = int(source.get("limitsFetchedAt") or 0)
+  record["limitsFetchedAt"] = safe_int(source.get("limitsFetchedAt"))
   record["allTime"] = {
     "days": source.get("activeDays") or 0,
     "messages": source.get("totalPrompts") or 0,
@@ -398,7 +415,7 @@ def merge_shared_limits(record, agent):
     return
   record["limits"] = limits_from_source(source)
   record["limitsStale"] = bool(source.get("limitsStale"))
-  record["limitsFetchedAt"] = int(source.get("limitsFetchedAt") or 0)
+  record["limitsFetchedAt"] = safe_int(source.get("limitsFetchedAt"))
   if not record["tierLabel"]:
     record["tierLabel"] = source.get("tierLabel") or ""
   if not record["statusText"]:
