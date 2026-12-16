@@ -225,6 +225,69 @@ window_is_fullscreen() {
   [[ ${value:-0} == 1 ]]
 }
 
+# A window in TRUE fullscreen on the focused monitor's active workspace. True
+# fullscreen renders exclusively -- nothing composites above it, the drawer
+# included -- where maximized ("full width") keeps the screen looking the same
+# and composites normally. fs=2 is true fullscreen; fs=1 is maximized.
+covering_fullscreen_window() {
+  local ws
+  ws=$(focused_monitor_record | jq -r '.activeWorkspace.id // empty' 2>/dev/null)
+  [[ -n $ws ]] || return 1
+  clients_json | jq -r --argjson ws "$ws" '
+    [.[] | select(.workspace.id == $ws and (.fullscreen // 0) == 2)]
+    | .[0].address // empty
+  ' 2>/dev/null
+}
+
+# The fullscreen state the drawer borrowed, so hide can give it back. A file
+# because show and hide are separate short-lived processes.
+demoted_memory() { printf '%s' "${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-drawer-demoted"; }
+
+remember_demoted() { printf '%s' "$1" >"$(demoted_memory)" 2>/dev/null || true; }
+
+forget_demoted() { rm -f "$(demoted_memory)" 2>/dev/null || true; }
+
+demote_fullscreen() {
+  local addr="$1"
+  dsp "hl.dsp.window.fullscreen({ mode = 'fullscreen', action = 'unset', window = 'address:$(lua_str "$addr")' })"
+  sleep 0.25
+  dsp "hl.dsp.window.fullscreen({ mode = 'maximized', action = 'set', window = 'address:$(lua_str "$addr")' })"
+}
+
+restore_fullscreen() {
+  local addr="$1" value
+  # Only a window still in the borrowed state: one the user re-fullscreened
+  # already reads 2, and a closed one is gone. Either way, touching it would
+  # be a toggle the user never asked for.
+  value=$(clients_json | jq -r --arg a "$addr" '
+    [.[] | select(.address == $a)][0].fullscreen // 0
+  ' 2>/dev/null | head -1)
+  [[ ${value:-0} == 1 ]] || return 0
+  dsp "hl.dsp.window.fullscreen({ mode = 'maximized', action = 'unset', window = 'address:$(lua_str "$addr")' })"
+  sleep 0.25
+  dsp "hl.dsp.window.fullscreen({ mode = 'fullscreen', action = 'set', window = 'address:$(lua_str "$addr")' })"
+}
+
+# The covering window gives up true fullscreen for the drawer's duration:
+# maximized fills the screen the same way, and the drawer shows above it.
+# Nothing covering, or only a maximized window, and this is a no-op.
+yield_covering_fullscreen() {
+  local addr
+  addr=$(covering_fullscreen_window) || return 0
+  [[ -n $addr ]] || return 0
+  demote_fullscreen "$addr"
+  remember_demoted "$addr"
+}
+
+# Give the borrowed state back, wherever the drawer is going.
+give_back_fullscreen() {
+  local addr
+  addr=$(cat "$(demoted_memory)" 2>/dev/null)
+  forget_demoted
+  [[ -n $addr ]] || return 0
+  restore_fullscreen "$addr"
+}
+
 unfullscreen_window() {
   local addr="$1"
   window_is_fullscreen "$addr" || return 0
@@ -436,6 +499,9 @@ window_target() { cat "$(target_marker)" 2>/dev/null || true; }
 # moment, so show() concluded one already existed and launched nothing.
 kill_window() {
   local addr="$1" deadline=$((SECONDS + 2))
+  # A drawer dying with a borrowed fullscreen in its pocket leaves the
+  # covering window stuck maximized: hand the state back first.
+  give_back_fullscreen
   [[ -n $addr ]] || return 0
   dsp "hl.dsp.window.kill({ window = 'address:$(lua_str "$addr")' })"
   while ((SECONDS < deadline)); do
@@ -593,6 +659,13 @@ show_locked() {
     fi
   fi
 
+  # A true-fullscreen window on this workspace renders exclusively: the
+  # drawer would open behind it, invisible. Borrow its state for the
+  # drawer's duration -- maximized looks the same and composites normally.
+  # Before the already-open return too: a window fullscreened over an open
+  # drawer recovers the same way, and the plain focus below is then enough.
+  yield_covering_fullscreen
+
   if [[ -n $addr ]] && window_visible "$addr" &&
      ! window_is_fullscreen "$addr" && window_rect_matches "$addr" "$x" "$y" "$w" "$h"; then
     # Already open in the right place and running the current launcher.
@@ -643,6 +716,8 @@ hide_locked() {
     slide_window "$addr" "$x" "$y" "$((y - h - OFFSCREEN_PAD))" "$CLOSE_MS"
   fi
   restore_focus "$addr"
+  # Whatever fullscreen the drawer borrowed on its way in goes back now.
+  give_back_fullscreen
 }
 
 toggle() {
