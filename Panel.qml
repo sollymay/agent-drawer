@@ -836,12 +836,19 @@ Panel {
     function panelClose(): void { root.close() }
   }
 
+  // The count sits at the shell's own figure gap from the icon's ink — the
+  // same Style.space(6) BarIconButton's label machinery uses — so the icon
+  // slot's dead right half is cancelled rather than paid twice. Clamped at
+  // zero: a theme whose slot has no padding degrades to the plain gap.
+  readonly property real countGap: Math.max(0,
+    Style.space(6) - (Style.bar.iconSlot - Style.bar.iconCanvas) / 2)
+
   // The icon and the count beside it are one button. The Row owns the bar slot's
   // width, so the count does not need the panel open to be readable and the
   // panel does not change shape when it is.
   Row {
     id: row
-    spacing: Style.space(5)
+    spacing: root.countGap
 
     BarIconButton {
       id: button
