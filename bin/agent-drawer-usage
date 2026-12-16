@@ -8,7 +8,9 @@ Two data sources, picked by the default agent:
 
   opencode  ~/.local/share/opencode/opencode.db, aggregated from the message
             table's token JSON. Counts assistant messages only, since that is
-            where the token counts live.
+            where the token counts live. The 5-hour/weekly/monthly limit
+            windows are merged on from Omarchy's shared usage record, which
+            the agents panel maintains.
   anything  else  ~/.local/state/omarchy/agents/usage/<agent>.json, the shared
             record Omarchy's own agents panel watches.
 """
@@ -203,6 +205,19 @@ def collect_opencode(db_path):
   return record
 
 
+def limits_from_source(source):
+  """The limit windows exactly as Omarchy's own agents panel reads them."""
+  return [
+    {
+      "label": str(entry.get("label") or ""),
+      "percent": float(entry.get("percent") or 0),
+      "resetsAt": str(entry.get("resetsAt") or ""),
+    }
+    for entry in (source.get("limits") or [])
+    if isinstance(entry, dict)
+  ]
+
+
 def collect_from_omarchy_record(agent, record_path):
   """Read one of the shared records the agents panel already maintains."""
   record = empty_record(agent, agent, record_path.name)
@@ -253,15 +268,9 @@ def collect_from_omarchy_record(agent, record_path):
   record["tierLabel"] = source.get("tierLabel") or ""
   # Providers publish how much of a window is gone, as a 0..1 fraction, not as a
   # token allowance, so there is no used/limit token ratio to hand the panel.
-  record["limits"] = [
-    {
-      "label": str(entry.get("label") or ""),
-      "percent": float(entry.get("percent") or 0),
-      "resetsAt": str(entry.get("resetsAt") or ""),
-    }
-    for entry in (source.get("limits") or [])
-    if isinstance(entry, dict)
-  ]
+  record["limits"] = limits_from_source(source)
+  record["limitsStale"] = bool(source.get("limitsStale"))
+  record["limitsFetchedAt"] = int(source.get("limitsFetchedAt") or 0)
   record["allTime"] = {
     "days": source.get("activeDays") or 0,
     "messages": source.get("totalPrompts") or 0,
@@ -290,6 +299,8 @@ def empty_record(agent_id, agent_name, source):
     "models": [],
     "totals": None,
     "limits": [],
+    "limitsStale": False,
+    "limitsFetchedAt": 0,
     "tierLabel": "",
     "today": None,
     "week": None,
@@ -365,11 +376,41 @@ def usage_record_name(agent):
   return USAGE_RECORD_ALIASES.get(agent, agent)
 
 
+def shared_record_path(agent):
+  """The shared usage record Omarchy's agents panel maintains for an agent."""
+  state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
+  return state / "omarchy" / "agents" / "usage" / f"{usage_record_name(agent)}.json"
+
+
+def merge_shared_limits(record, agent):
+  """Overlay the shared record's limit windows onto `record`.
+
+  opencode.db knows tokens but nothing about limits; the shared record holds
+  the 5-hour/weekly/monthly windows the agents panel shows. Agents read
+  wholesale from that record already carry them, so this is for the opencode
+  path — one place that knows where limits live. A record that is missing or
+  unreadable changes nothing, so a machine without one still gets its token
+  counts, and a tier or status line already on the record is never clobbered.
+  """
+  try:
+    source = json.loads(shared_record_path(agent).read_text())
+  except (OSError, json.JSONDecodeError):
+    return
+  record["limits"] = limits_from_source(source)
+  record["limitsStale"] = bool(source.get("limitsStale"))
+  record["limitsFetchedAt"] = int(source.get("limitsFetchedAt") or 0)
+  if not record["tierLabel"]:
+    record["tierLabel"] = source.get("tierLabel") or ""
+  if not record["statusText"]:
+    record["statusText"] = source.get("usageStatusText") or ""
+
+
 def main():
   agent = default_agent()
   if agent == "opencode":
     db = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "opencode" / "opencode.db"
     record = collect_opencode(db)
+    merge_shared_limits(record, agent)
   else:
     state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
     record_name = usage_record_name(agent)

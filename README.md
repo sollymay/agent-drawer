@@ -179,10 +179,15 @@ For OpenCode, token counts come from OpenCode's local SQLite database, so they
 cost nothing extra and reflect real usage. The count includes cache reads,
 which dominate a typical day's total.
 
-For any other default agent, the drawer reads the shared usage record that
-Omarchy maintains under `~/.local/state/omarchy/agents/usage/<agent>.json`.
-Agents with no Omarchy usage collector still open in the drawer, but the panel
-will show no usage data until Omarchy records it.
+The 5-hour, weekly, and monthly limit windows come from Omarchy's shared usage
+record (`~/.local/state/omarchy/agents/usage/opencode.json`) — the same
+windows Omarchy's own agents panel shows — merged onto the database's token
+counts, so the drawer and the agents panel always agree.
+
+For any other default agent, the drawer reads that shared record wholesale
+(`~/.local/state/omarchy/agents/usage/<agent>.json`). Agents with no Omarchy
+usage collector still open in the drawer, but the panel will show no usage
+data until Omarchy records it.
 
 ## Troubleshooting
 
