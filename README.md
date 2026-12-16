@@ -82,7 +82,8 @@ agent drawer window.
 | Action | Result |
 | --- | --- |
 | Left click the bar button | Open the settings and usage panel |
-| Right click | Slide the drawer in or out |
+| Right click the bar icon | Slide the drawer in or out |
+| Right click the count beside it | Flip the readout between tokens and limits |
 | Middle click | Restart the drawer |
 
 The drawer also has a command of its own. It lives in the plugin's `bin/`
@@ -109,6 +110,7 @@ All settings live in the panel, under the bar button's left click.
 | Setting | Default | Notes |
 | --- | --- | --- |
 | Launch | `Default agent` | `Default agent` or `Herdr`. Applies on Restart or the next launch |
+| Stats view | `Usage` | `Usage` or `Limits`; also flipped by right-clicking the bar count |
 | Usage refresh interval | `300`s | How often token counts are re-read |
 | Drawer width | `44`% | Of the focused monitor |
 | Drawer height | `50`% | Of the focused monitor |

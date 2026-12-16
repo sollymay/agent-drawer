@@ -13,7 +13,7 @@
   },
   "barWidget": {
     "displayName": "Agent Drawer",
-    "description": "Left click opens the settings and usage panel. Right click slides the agent drawer in or out. Middle click restarts it.",
+    "description": "Left click opens the settings and usage panel. Right click the icon to slide the drawer in or out; right click the usage count to flip it between tokens and limits. Middle click restarts the drawer.",
     "category": "AI",
     "aliases": ["agent", "drawer", "agent-tui"],
     "allowMultiple": false,

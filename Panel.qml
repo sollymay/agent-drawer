@@ -639,17 +639,34 @@ Panel {
     return glyph !== undefined ? glyph : root.fallbackGlyph
   }
 
-  // Today, not all time: an all-time count on a bar reads as a rate, and a
-  // lifetime figure that keeps climbing is not something you act on. Blank
-  // until the collector has answered, rather than 0, which would claim the
-  // agent has never been used.
-  function barTokenText() {
+  // What the count beside the icon says: the chosen view's headline number.
+  // Tokens stay blank until the collector has answered, rather than 0, which
+  // would claim the agent has never been used; limits fall back to the same
+  // em dash when the record has none. The fullest window is the one that
+  // stops the next prompt, so that is the percent worth the bar's space.
+  function barStatsText() {
     var record = usage.record
+    if (root.statsView() === "limits") {
+      var limits = record && record.limits ? record.limits : []
+      if (!limits.length) return usage.loading ? "" : "—"
+      return root.limitSummary(limits)
+    }
     var today = record ? record.today : null
     if (!today) return usage.loading ? "" : "—"
-    var text = usage.formatTokenCount(Number(today.tokens || 0))
-    var limits = record.limits || []
-    return limits.length ? text + " · " + root.limitSummary(limits) : text
+    return usage.formatTokenCount(Number(today.tokens || 0))
+  }
+
+  // What hovering the count explains: the number's meaning and the flip.
+  function barCountTooltip() {
+    return root.statsView() === "limits"
+      ? "Fullest limit window. Right click to flip to tokens."
+      : "Tokens used today. Right click to flip to limit windows."
+  }
+
+  // Right click on the count flips the view: the same setting the panel's
+  // selector writes, so the bar and the panel can never disagree.
+  function flipStatsView() {
+    root.writeStringSetting("statsView", root.statsView() === "tokens" ? "limits" : "tokens")
   }
 
   // Providers report how much of a window is spent, not a token allowance, so
@@ -726,6 +743,7 @@ Panel {
       id: button
       bar: root.bar
       active: drawer.isOpen
+      tooltipText: "Left click opens the panel. Right click slides the drawer in or out. Middle click restarts it."
       onPressed: function(buttonCode) { root.handlePress(buttonCode) }
 
       iconComponent: Component {
@@ -771,7 +789,7 @@ Panel {
 
     Text {
       id: barTokens
-      text: root.barTokenText()
+      text: root.barStatsText()
       // Dimmed against the foreground so the count reads as a readout beside the
       // button rather than as a second control. It takes the active tint while
       // the drawer is open: the icon is a fixed-colour asset and cannot.
@@ -783,9 +801,19 @@ Panel {
       height: row.implicitHeight
       verticalAlignment: Text.AlignVCenter
 
+      // The count's own target: left click still opens the panel, but right
+      // click flips what the count says rather than sliding the drawer — the
+      // icon keeps that. Hover says which is which.
       MouseArea {
+        id: barCountMouse
         anchors.fill: parent
-        onPressed: function(mouse) { root.handlePress(mouse.button) }
+        hoverEnabled: true
+        onPressed: function(mouse) {
+          if (mouse.button === Qt.RightButton) root.flipStatsView()
+          else root.handlePress(mouse.button)
+        }
+        onEntered: if (root.bar) root.bar.showTooltip(barCountMouse, root.barCountTooltip())
+        onExited: if (root.bar) root.bar.hideTooltip(barCountMouse)
       }
     }
   }
