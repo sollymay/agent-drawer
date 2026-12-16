@@ -37,7 +37,7 @@ const NAMES = [
   "statsView", "limitWindows", "limitResetText", "limitResetClock",
   "relativeAgoText", "limitTooltip", "barStatsText", "barCountTooltip",
   "barLimitChoice", "chooseBarLimit", "windowButtonLabel", "barLimitOptions",
-  "displayBarWindow", "limitTier",
+  "displayBarWindow", "limitTier", "parseThemeGreen",
 ];
 const extracted = NAMES.map((name) => extractFunction(panelSource, name)).join("\n");
 const factory = new Function(
@@ -211,6 +211,21 @@ check(
   check("85.1% is red", api.limitTier(0.86), "red");
   check("negative reads green", api.limitTier(-1), "green");
   check("invalid reads green", api.limitTier(NaN), "green");
+}
+
+// Review fix: the theme's green is parsed out of untrusted colors.toml text
+// and only a strict #rrggbb value ever comes back.
+{
+  const api = makeApi(null);
+  check("parses the theme green", api.parseThemeGreen('green = "#a6da95"\n'), "#a6da95");
+  check("accepts the color2 alias", api.parseThemeGreen('color2 = "#a6da95"\n'), "#a6da95");
+  check("first valid line wins", api.parseThemeGreen('green = "garbage"\ngreen = "#00ff00"\n'), "#00ff00");
+  check("tolerates a trailing comment", api.parseThemeGreen("green = #a6da95 # the theme's green\n"), "#a6da95");
+  check("rejects a short hex", api.parseThemeGreen('green = "#a6da9"\n'), "");
+  check("rejects a non-hex value", api.parseThemeGreen('green = "not-a-color"\n'), "");
+  check("rejects other keys", api.parseThemeGreen('foreground = "#a6da95"\n'), "");
+  check("empty text reads empty", api.parseThemeGreen(""), "");
+  check("no green reads empty", api.parseThemeGreen('red = "#ed8796"\nyellow = "#eed49f"\n'), "");
 }
 
 if (failures.length > 0) {

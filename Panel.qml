@@ -304,10 +304,23 @@ Panel {
     return "red"
   }
 
+  // The theme's green out of its colors.toml text, validated: only a strict
+  // #rrggbb value ever comes back, so an unreadable or hand-edited theme
+  // degrades to the accent fallback rather than an invalid colour. The file
+  // is untrusted input like any other the plugin reads.
+  function parseThemeGreen(text) {
+    var lines = String(text || "").split("\n")
+    for (var i = 0; i < lines.length; i++) {
+      var match = lines[i].match(/^\s*(green|color2)\s*=\s*["']?(#[0-9A-Fa-f]{6})["']?\s*(?:#.*)?$/)
+      if (match) return match[2]
+    }
+    return ""
+  }
+
   // The theme's own green, which the shell's colour API does not expose:
   // Color.qml derives urgent from red and warning from yellow, but nothing
-  // carries green. Read the same file it reads, the same way, so a theme
-  // switch re-parses it live; anything that is not #rrggbb is ignored.
+  // carries green. Read the same file it reads, the same way; a theme switch
+  // rewrites it, and onFileChanged reloads so the tiers recolour live.
   readonly property string themeColorsPath: (Quickshell.env("XDG_STATE_HOME")
     || Quickshell.env("HOME") + "/.local/state") + "/omarchy/current/theme/colors.toml"
   property string themeGreenRaw: ""
@@ -316,16 +329,11 @@ Panel {
     id: themeColors
     path: root.themeColorsPath
     watchChanges: true
+    atomicWrites: true
     printErrors: false
-    onLoaded: {
-      var lines = String(text()).split("\n")
-      root.themeGreenRaw = ""
-      for (var i = 0; i < lines.length; i++) {
-        var match = lines[i].match(/^\s*(green|color2)\s*=\s*["']?(#[0-9A-Fa-f]{6})["']?\s*(?:#.*)?$/)
-        if (match) { root.themeGreenRaw = match[2]; break }
-      }
-    }
+    onLoaded: root.themeGreenRaw = root.parseThemeGreen(text())
     onLoadFailed: root.themeGreenRaw = ""
+    onFileChanged: reload()
   }
 
   function limitTierColor(percent) {
