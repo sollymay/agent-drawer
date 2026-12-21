@@ -18,6 +18,12 @@ const FIXED_NOW = Date.parse("2026-12-16T12:00:00.000Z");
 const PAST = "2026-12-15T00:00:00.000Z";
 const FUTURE = "2099-01-01T00:00:00.000Z";
 
+// The bar path reads Date.now() directly, so pin that clock too: otherwise a
+// fixture that is live "now" expires the moment the real calendar passes its
+// resetsAt -- which is exactly how this suite first went red, five days
+// after it was written, on 2026-12-21T00:00:00Z.
+Date.now = () => FIXED_NOW;
+
 function extractFunction(source, name) {
   const signature = source.indexOf(`function ${name}(`);
   if (signature === -1) throw new Error(`Panel.qml has no function ${name}`);
