@@ -225,67 +225,95 @@ window_is_fullscreen() {
   [[ ${value:-0} == 1 ]]
 }
 
+# A window's exact fullscreen mode: 0 none, 1 maximized, 2 true fullscreen,
+# -1 no such window. The distinctions matter twice over -- only fs==2 hides
+# the drawer, and only fs==1 is a state this script put a window in.
+window_fs() {
+  clients_json | jq -r --arg a "$1" \
+    '[.[] | select(.address == $a)][0].fullscreen // -1' 2>/dev/null | head -1
+}
+
 # A window in TRUE fullscreen on the focused monitor's active workspace. True
 # fullscreen renders exclusively -- nothing composites above it, the drawer
 # included -- where maximized ("full width") keeps the screen looking the same
-# and composites normally. fs=2 is true fullscreen; fs=1 is maximized.
+# and composites normally. fs=2 is true fullscreen; fs=1 is maximized. The
+# drawer's own window is excluded: fullscreened by the user, it is the stage's
+# to unfullscreen, not a state to borrow from itself. Prints "address pid" --
+# the pid is the identity the give-back later swears by.
 covering_fullscreen_window() {
   local ws
   ws=$(focused_monitor_record | jq -r '.activeWorkspace.id // empty' 2>/dev/null)
   [[ -n $ws ]] || return 1
-  clients_json | jq -r --argjson ws "$ws" '
-    [.[] | select(.workspace.id == $ws and (.fullscreen // 0) == 2)]
-    | .[0].address // empty
+  clients_json | jq -r --argjson ws "$ws" --arg c "$APP_ID" '
+    [.[] | select(.workspace.id == $ws and (.fullscreen // 0) == 2 and .class != $c)]
+    | .[0] // empty | "\(.address) \(.pid // 0)"
   ' 2>/dev/null
 }
 
 # The fullscreen state the drawer borrowed, so hide can give it back. A file
-# because show and hide are separate short-lived processes.
+# because show and hide are separate short-lived processes. "address pid":
+# the pid pins the memory to one client, not just to one address.
 demoted_memory() { printf '%s' "${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-drawer-demoted"; }
 
-remember_demoted() { printf '%s' "$1" >"$(demoted_memory)" 2>/dev/null || true; }
+remember_demoted() { printf '%s %s' "$1" "$2" >"$(demoted_memory)" 2>/dev/null || true; }
 
 forget_demoted() { rm -f "$(demoted_memory)" 2>/dev/null || true; }
 
 demote_fullscreen() {
   local addr="$1"
-  dsp "hl.dsp.window.fullscreen({ mode = 'fullscreen', action = 'unset', window = 'address:$(lua_str "$addr")' })"
-  sleep 0.25
+  # One mode change, not unset-then-set: Hyprland's fullscreen modes are
+  # exclusive, so setting maximized unsets fullscreen in the same request and
+  # no in-between geometry is ever drawn.
   dsp "hl.dsp.window.fullscreen({ mode = 'maximized', action = 'set', window = 'address:$(lua_str "$addr")' })"
+  sleep 0.25
+  # A lost dispatch is the original bug back -- an invisible drawer over a
+  # window that still reads 2 -- so like float_window, check and retry once.
+  [[ $(window_fs "$addr") == 1 ]] ||
+    dsp "hl.dsp.window.fullscreen({ mode = 'maximized', action = 'set', window = 'address:$(lua_str "$addr")' })"
 }
 
 restore_fullscreen() {
-  local addr="$1" value
-  # Only a window still in the borrowed state: one the user re-fullscreened
-  # already reads 2, and a closed one is gone. Either way, touching it would
-  # be a toggle the user never asked for.
-  value=$(clients_json | jq -r --arg a "$addr" '
-    [.[] | select(.address == $a)][0].fullscreen // 0
+  local addr="$1" pid="$2" value
+  # Only the window that was demoted, and only still in the borrowed state.
+  # An address alone is not identity: addresses are object pointers, a freed
+  # one is reused by the next window, and a lone fs==1 guard would happily
+  # fullscreen that newcomer. The pid pins it to the same client. One the
+  # user re-fullscreened still matches but reads 2, and a closed one is gone.
+  value=$(clients_json | jq -r --arg a "$addr" --argjson p "$pid" '
+    [.[] | select(.address == $a and .pid == $p)][0].fullscreen // -1
   ' 2>/dev/null | head -1)
-  [[ ${value:-0} == 1 ]] || return 0
-  dsp "hl.dsp.window.fullscreen({ mode = 'maximized', action = 'unset', window = 'address:$(lua_str "$addr")' })"
-  sleep 0.25
+  [[ ${value:--1} == 1 ]] || return 0
   dsp "hl.dsp.window.fullscreen({ mode = 'fullscreen', action = 'set', window = 'address:$(lua_str "$addr")' })"
+  sleep 0.25
+  # Same recheck as the demote: a lost dispatch here would strand the
+  # covering window maximized with the memory already forgotten.
+  [[ $(window_fs "$addr") == 2 ]] ||
+    dsp "hl.dsp.window.fullscreen({ mode = 'fullscreen', action = 'set', window = 'address:$(lua_str "$addr")' })"
 }
 
 # The covering window gives up true fullscreen for the drawer's duration:
 # maximized fills the screen the same way, and the drawer shows above it.
 # Nothing covering, or only a maximized window, and this is a no-op.
 yield_covering_fullscreen() {
-  local addr
-  addr=$(covering_fullscreen_window) || return 0
-  [[ -n $addr ]] || return 0
+  local addr pid
+  read -r addr pid <<<"$(covering_fullscreen_window)"
+  # pid 0 means the record had none: never demote a window the give-back
+  # could not later swear is the same one.
+  [[ -n $addr && $pid =~ ^[1-9][0-9]*$ ]] || return 0
   demote_fullscreen "$addr"
-  remember_demoted "$addr"
+  remember_demoted "$addr" "$pid"
 }
 
 # Give the borrowed state back, wherever the drawer is going.
 give_back_fullscreen() {
-  local addr
-  addr=$(cat "$(demoted_memory)" 2>/dev/null)
+  local addr pid line
+  line=$(cat "$(demoted_memory)" 2>/dev/null)
   forget_demoted
-  [[ -n $addr ]] || return 0
-  restore_fullscreen "$addr"
+  # Both fields, or the line is a relic of an older format -- never touch a
+  # window on a malformed memory's word alone.
+  read -r addr pid <<<"$line"
+  [[ -n $addr && -n $pid ]] || return 0
+  restore_fullscreen "$addr" "$pid"
 }
 
 unfullscreen_window() {
@@ -681,12 +709,17 @@ show_locked() {
     launch
     addr=$(wait_for_window) || {
       log "the agent window did not appear within ${LAUNCH_TIMEOUT}s"
+      # The drawer never showed, so nothing is owed: leaving the borrow for
+      # some future hide would strand the covering window maximized until
+      # then -- possibly forever.
+      give_back_fullscreen
       return 1
     }
   fi
 
   remember_focus "$addr"
-  stage_offscreen "$addr" "$x" "$y" "$w" "$h" || return 1
+  # Same contract: the drawer is not on screen yet, so nothing is owed.
+  stage_offscreen "$addr" "$x" "$y" "$w" "$h" || { give_back_fullscreen; return 1; }
 
   dsp "hl.dsp.focus({ window = 'address:$(lua_str "$addr")' })"
   slide_window "$addr" "$x" "$((y - h - OFFSCREEN_PAD))" "$y" "$OPEN_MS"
@@ -894,12 +927,19 @@ watch() {
     case $event in
       activewindowv2\>\>*) focus_left_drawer "${event#activewindowv2>>}" ;;
       changefloatingmode\>\>*) floating_changed "${event#changefloatingmode>>}" ;;
-      closewindow\>\>*) [[ -z $(window_address) ]] && exit 0 ;;
+      # The drawer's own window died (SUPER+Q, a crash): the borrowed state
+      # goes back before this watcher does, or it is stranded with nothing
+      # left to remember it. An empty memory makes this a no-op.
+      closewindow\>\>*) [[ -z $(window_address) ]] && { give_back_fullscreen; exit 0; } ;;
     esac
   done
 }
 
 restart() {
+  # Deliberately outside the transition lock (show re-takes it below): a hide
+  # racing this kill can reach give_back_fullscreen twice for the same
+  # window, which is safe twice over -- the first forgets the memory, and
+  # the pid-pinned fs==1 guard makes any second restore a no-op.
   kill_window "$(window_address)" || return 1
   rm -f "$(target_marker)" 2>/dev/null || true
   show >/dev/null || return 1
