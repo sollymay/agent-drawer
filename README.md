@@ -22,7 +22,10 @@ entirely.
   renders exclusively and would hide it, so the drawer borrows that window's
   state while it is out: the window turns maximized — it keeps filling the
   screen, and the bar reappears — and goes back to fullscreen when the drawer
-  hides. Re-fullscreened or closed in the meantime, it is left as you put it.
+  hides. The borrow is pinned to that one window and follows it until it is
+  returned; re-fullscreened or closed in the meantime, it is left as you put
+  it. It covers the workspace you are on — a fullscreen window on another
+  workspace is never touched.
 - **Stays alive when hidden.** Hiding moves the window to an inactive special
   workspace instead of closing it, so long-running agent sessions survive.
 - **Percentage sizing.** Width and height are percentages of the focused
