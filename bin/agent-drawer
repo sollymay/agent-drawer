@@ -28,9 +28,17 @@ TRANSITION_LOCK="${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-drawer-transition.lock
 OPEN_MS="${AGENT_DRAWER_OPEN_MS:-280}"
 CLOSE_MS="${AGENT_DRAWER_CLOSE_MS:-220}"
 
-# How far above the top of the screen the drawer parks before a slide. Enough to
-# clear the window and the shadow Hyprland draws around it, so nothing peeks in
-# at the top edge when the slide starts.
+# How far above the monitor's top edge the parked drawer's bottom edge sits.
+# The park is anchored to the monitor itself (parked_y below), so this is a
+# plain margin: no bar height, drawer size, or theme can shorten the distance
+# it has to clear.
+PARK_MARGIN="${AGENT_DRAWER_PARK_MARGIN:-16}"
+
+# The fallback park distance, used only when the monitor query fails: how far
+# above the *shown* position to park. Shown-relative parking is the trap the
+# anchored formula exists to avoid -- the shown position hangs below the bar,
+# and a pad smaller than the bar's height parks the bottom edge inside the
+# monitor, drawing a sliver of drawer over the menubar.
 OFFSCREEN_PAD="${AGENT_DRAWER_OFFSCREEN_PAD:-24}"
 
 # --------------------------------------------------------------------- helpers
@@ -596,9 +604,27 @@ slide_window() {
 # plain resize and a plain move. A workspace change still has to clamp once, and
 # shrinking the window first makes the clamped frame a speck in the corner
 # rather than the whole drawer appearing before it slides.
+# The top edge that parks the whole window, bottom edge included, clear of
+# the monitor. Anchored to the monitor's top edge rather than to the shown
+# position: the shown top hangs below the bar by however tall the bar is, and
+# a pad measured from there parked the bottom edge ten pixels inside the
+# monitor -- a sliver of drawer drawn over the menubar on every hide, and a
+# flash of the same at the top of every slide in. If the monitor query
+# fails, the shown-relative formula stands in as the best guess.
+parked_y() {
+  local y="$1" h="$2" top
+  top=$(focused_monitor_record | jq -r '.y // empty' 2>/dev/null)
+  if [[ -n $top ]]; then
+    printf '%s' "$((top - h - PARK_MARGIN))"
+  else
+    printf '%s' "$((y - h - OFFSCREEN_PAD))"
+  fi
+}
+
 stage_offscreen() {
   local addr="$1" x="$2" y="$3" w="$4" h="$5"
-  local off=$((y - h - OFFSCREEN_PAD))
+  local off
+  off=$(parked_y "$y" "$h")
 
   float_window "$addr"
   # A fullscreen window ignores move and resize, so no slide can reach it.
@@ -722,7 +748,7 @@ show_locked() {
   stage_offscreen "$addr" "$x" "$y" "$w" "$h" || { give_back_fullscreen; return 1; }
 
   dsp "hl.dsp.focus({ window = 'address:$(lua_str "$addr")' })"
-  slide_window "$addr" "$x" "$((y - h - OFFSCREEN_PAD))" "$y" "$OPEN_MS"
+  slide_window "$addr" "$x" "$(parked_y "$y" "$h")" "$y" "$OPEN_MS"
   # Where it landed, for the next tile/untile to come back to. Taken from the
   # planned rectangle rather than read back: the slide has just put it there,
   # and the compositor reports the same numbers modulo physical-pixel rounding.
@@ -744,7 +770,7 @@ hide_locked() {
   if [[ -n $addr ]] && window_visible "$addr"; then
     if rect=$(window_rect "$addr") && [[ -n $rect ]]; then
       read -r x y w h <<<"$rect"
-      slide_window "$addr" "$x" "$y" "$((y - h - OFFSCREEN_PAD))" "$CLOSE_MS"
+      slide_window "$addr" "$x" "$y" "$(parked_y "$y" "$h")" "$CLOSE_MS"
     fi
     restore_focus "$addr"
   fi
