@@ -681,6 +681,12 @@ show_locked() {
     # reason, so just take the focus. A stale or fullscreen rectangle is not
     # "in the right place" -- it has to be restaged before the slide.
     dsp "hl.dsp.focus({ window = 'address:$(lua_str "$addr")' })"
+    # Anchor the pointer inside the drawer: the focus warp targets the
+    # rectangle while it is still mid-slide, and a warp that lands above
+    # the final position leaves the cursor on the bar -- which the dismiss
+    # poller would read as "left the drawer" the moment it starts.
+    dsp "hl.dsp.cursor.move({ x = $((x + w / 2)), y = $((y + h / 2)) })"
+    start_dismiss_poller
     printf '%s' "$addr"
     return 0
   fi
@@ -705,6 +711,9 @@ show_locked() {
   # planned rectangle rather than read back: the slide has just put it there,
   # and the compositor reports the same numbers modulo physical-pixel rounding.
   remember_rect "$x" "$y" "$w" "$h"
+  # Same anchor as the already-open path: the focus warp lands mid-slide.
+  dsp "hl.dsp.cursor.move({ x = $((x + w / 2)), y = $((y + h / 2)) })"
+  start_dismiss_poller
   printf '%s' "$addr"
 }
 
@@ -848,6 +857,72 @@ arm_pending_dismiss() {
   printf '%s' "$token" >"$(dismiss_deadline)" 2>/dev/null || true
   pending_dismiss_timer "$token" &
 }
+
+# Hand over cleanly: a show arriving while the previous poller is still on
+# its way out must not stand down -- the drawer about to open would then
+# have nothing watching it until the old one finished noticing it was gone.
+# The pid file names the incumbent so the newcomer can retire it outright.
+# The cmdline guard keeps a recycled pid from ever being an innocent
+# bystander's.
+start_dismiss_poller() {
+  local pid_file old
+  pid_file="${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-drawer-dismiss.pid"
+  old=$(cat "$pid_file" 2>/dev/null)
+  if [[ -n $old ]] && ps -p "$old" -o args= 2>/dev/null | grep -q 'agent-drawer'; then
+    kill "$old" 2>/dev/null
+  fi
+  rm -f "$pid_file"
+  # 9>&- or the poller inherits this shell's fd 9 -- the transition lock --
+  # and holds it for as long as it lives, which is as long as the drawer is
+  # shown. Every hide would then spend its whole lock timeout contending
+  # with a lock the poller is not even using, and give up.
+  dismiss_poller 9>&- >/dev/null 2>&1 &
+}
+
+# While the drawer is shown, watch the pointer itself: outside the drawer's
+# rectangle for longer than the grace, hide it. This is the rule the user
+# asked for -- the cursor leaves, the drawer follows -- and it is polled
+# rather than event-driven on purpose. Focus follows the mouse, but a
+# pinned window keeps focus through cases follow-mouse does not cover (the
+# pointer crossing onto a gap or the bar, where no window takes focus), so
+# waiting for a focus event leaves a drawer that never dismisses. A pointer
+# found inside always resets the clock -- show parks the pointer in the
+# drawer by focusing it, and a hand resting there is using it.
+#
+# The lock is its identity: one poller at a time, and a show that finds one
+# already running has nothing to add. It ends itself too -- when the drawer
+# is no longer shown, hidden, restarted or its window gone, the next tick
+# notices and exits, so nothing has to stop it by hand. The focus-edge
+# dismissal above stays as the second path: whichever notices first hides
+# the drawer.
+dismiss_poller() { (
+  flock -n 9 || return 0
+  # BASHPID, not $$: this is a subshell, and the pid file has to name the
+  # process the next start will have to kill.
+  printf '%s' "$BASHPID" >"${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-drawer-dismiss.pid" 2>/dev/null || true
+  local addr first_outside=0 now tick=$((DISMISS_GRACE_MS / 4))
+  ((tick < 100)) && tick=100
+  ((tick > 500)) && tick=500
+  while :; do
+    sleep "0.$(printf '%03d' "$tick")"
+    addr=$(window_address)
+    [[ -n $addr ]] || return 0
+    window_visible "$addr" || return 0
+    if pointer_in_drawer; then
+      first_outside=0
+      continue
+    fi
+    # Wall clock, not tick count: a tick is four hyprctl round trips
+    # wide, so counting ticks would stretch the grace by however slow
+    # the compositor feels like answering today.
+    now=${EPOCHREALTIME/./}
+    ((first_outside)) || first_outside=$now
+    if (( now - first_outside >= DISMISS_GRACE_MS * 1000 )); then
+      hide
+      return 0
+    fi
+  done
+) 9>"${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-drawer-dismiss.lock"; }
 
 # Put the drawer back where it was when it floats again.
 #

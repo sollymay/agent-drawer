@@ -31,12 +31,14 @@ entirely.
   which also floats the window at map, since pin only takes on floating
   windows; the script re-pins on show as a fallback for setups without the
   rule.
-- **Dismisses on real focus loss, not transients.** Focus leaving the drawer
-  hides it, as a drawer should — but a full-width window covers the whole
-  workspace, and the pointer has to cross it to reach the drawer, handing
-  focus over mid-transit. A short grace (800 ms, `AGENT_DRAWER_DISMISS_GRACE`)
-  absorbs that: focus coming back, or a pointer found inside the drawer,
-  cancels the dismissal; anything else lets it fire.
+- **Follows the pointer out.** Move the cursor out of the drawer and it hides
+  after a short grace (800 ms, `AGENT_DRAWER_DISMISS_GRACE`); bringing the
+  cursor back inside cancels it, any time. The check watches the pointer
+  itself rather than focus events — a pinned window keeps focus when the
+  cursor crosses onto a gap or the bar, where no window takes focus, so
+  waiting for a focus edge would leave a drawer that never dismisses.
+  Losing focus another way — the keyboard, a workspace switch — arms the
+  same grace.
 - **Stays alive when hidden.** Hiding moves the window to an inactive special
   workspace instead of closing it, so long-running agent sessions survive.
 - **Percentage sizing.** Width and height are percentages of the focused

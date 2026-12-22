@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "agent-drawer",
   "name": "Agent Drawer",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "author": "salomonmay",
   "license": "MIT",
   "description": "A floating agent TUI under the menubar — your default agent or Herdr — with a panel for its size, usage and toggle shortcut.",
