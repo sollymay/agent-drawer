@@ -18,14 +18,19 @@ entirely.
   the persistent session you already use, so the drawer becomes a view you can
   open and dismiss without disturbing the work.
 - **Floats over everything, fullscreen included.** The drawer slides in above
-  all windows on whichever workspace you are on. A true-fullscreen window
-  renders exclusively and would hide it, so the drawer borrows that window's
-  state while it is out: the window turns maximized — it keeps filling the
-  screen, and the bar reappears — and goes back to fullscreen when the drawer
-  hides. The borrow is pinned to that one window and follows it until it is
-  returned; re-fullscreened or closed in the meantime, it is left as you put
-  it. It covers the workspace you are on — a fullscreen window on another
-  workspace is never touched.
+  all windows on whichever workspace you are on — including maximized and
+  true-fullscreen ones. It works by being pinned: on a scrolling workspace a
+  maximized or fullscreen window paints over every floating window on it, and
+  a pinned window is Hyprland's one sanctioned exception, rendering above
+  both and taking input there. Your windows are never demoted, restored, or
+  otherwise touched — the drawer simply floats over them. One side effect of
+  the pin: while it is shown it is visible on every workspace, not just the
+  one it was opened on. The pin is set by a window rule in
+  `~/.config/hypr/hyprland.lua` —
+  `o.window("org\\.omarchy\\.agent-drawer", { pin = true, float = true })` —
+  which also floats the window at map, since pin only takes on floating
+  windows; the script re-pins on show as a fallback for setups without the
+  rule.
 - **Dismisses on real focus loss, not transients.** Focus leaving the drawer
   hides it, as a drawer should — but a full-width window covers the whole
   workspace, and the pointer has to cross it to reach the drawer, handing
