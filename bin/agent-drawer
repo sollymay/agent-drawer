@@ -28,6 +28,14 @@ TRANSITION_LOCK="${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-drawer-transition.lock
 OPEN_MS="${AGENT_DRAWER_OPEN_MS:-280}"
 CLOSE_MS="${AGENT_DRAWER_CLOSE_MS:-220}"
 
+# How long the drawer tolerates focus being elsewhere before it takes that
+# as a dismissal. A full-width window covers the whole workspace, so the
+# pointer has to cross it to reach the drawer, and follow-mouse hands focus
+# to whatever it crosses -- without a grace, the drawer is dismissed
+# mid-transit, before the pointer ever arrives. Focus coming back inside the
+# grace cancels the dismissal; so does a pointer found inside the drawer.
+DISMISS_GRACE_MS="${AGENT_DRAWER_DISMISS_GRACE:-800}"
+
 # How far above the monitor's top edge the parked drawer's bottom edge sits.
 # The park is anchored to the monitor itself (parked_y below), so this is a
 # plain margin: no bar height, drawer size, or theme can shorten the distance
@@ -713,6 +721,11 @@ show_locked() {
     fi
   fi
 
+  # A fresh show voids any dismissal the previous cycle had pending: the
+  # focus below re-seeds the watcher's holder either way, but the timer would
+  # not know that.
+  cancel_pending_dismiss
+
   # A true-fullscreen window on this workspace renders exclusively: the
   # drawer would open behind it, invisible. Borrow its state for the
   # drawer's duration -- maximized looks the same and composites normally.
@@ -819,6 +832,16 @@ event_socket() {
 # `holder` is the watcher's memory of whether the drawer held focus. It is a
 # variable in the caller rather than an argument so the edge survives across
 # events.
+#
+# The edge does not hide on the spot, though: it arms a grace. Focus leaving
+# the drawer used to mean the user's attention left with it, but a full-width
+# window covers the whole workspace, and follow-mouse hands focus to whatever
+# the pointer crosses -- including it, on the way to the drawer. An instant
+# dismissal killed the drawer mid-transit, before the pointer arrived, which
+# read as "the drawer does not open over full-width windows". The grace holds
+# the dismissal for DISMISS_GRACE_MS; focus coming back (the pointer reached
+# the drawer) or a pointer inside the drawer's rectangle cancels it, and
+# anything else lets it fire.
 focus_left_drawer() {
   local focused="$1" addr
   addr=$(window_address)
@@ -827,6 +850,9 @@ focus_left_drawer() {
   # The socket reports a bare hex address; hyprctl reports it 0x-prefixed.
   if [[ "0x$focused" == "$addr" ]]; then
     holder=1
+    # Focus came back inside the grace: the loss was a crossing, not a
+    # dismissal.
+    cancel_pending_dismiss
     return 0
   fi
 
@@ -835,7 +861,57 @@ focus_left_drawer() {
   # Already off screen: there is nothing to dismiss, and sliding a drawer nobody
   # can see would only waste the animation.
   window_visible "$addr" || return 0
+  arm_pending_dismiss
+}
+
+# The armed dismissal, as a deadline file holding the arming's token: a later
+# focus event cancels by removing or replacing it, and a timer only fires if
+# it is still the current one when it wakes. Nothing ever has to be killed.
+dismiss_deadline() { printf '%s' "${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-drawer-dismiss"; }
+
+cancel_pending_dismiss() { rm -f "$(dismiss_deadline)" 2>/dev/null || true; }
+
+# Whether the pointer is inside the drawer's rectangle. With follow-mouse this
+# is nearly always paired with focus arriving a moment later, but a
+# click-to-focus user aiming at the drawer deserves the same benefit of the
+# doubt.
+pointer_in_drawer() {
+  local addr rect x y w h cx cy
+  addr=$(window_address)
+  [[ -n $addr ]] || return 1
+  rect=$(window_rect "$addr")
+  [[ $rect =~ ^-?[0-9]+\ -?[0-9]+\ [0-9]+\ [0-9]+$ ]] || return 1
+  read -r x y w h <<<"$rect"
+  IFS=', ' read -r cx cy < <(hyprctl cursorpos 2>/dev/null)
+  [[ -n ${cx:-} && -n ${cy:-} ]] || return 1
+  (( cx >= x && cx < x + w && cy >= y && cy < y + h ))
+}
+
+# One timer per arming. It sleeps out the grace and then hides -- unless it
+# was cancelled, superseded, or the drawer went away on its own. A pointer
+# found inside the drawer re-arms rather than hides: the user is heading in,
+# or resting on it with click-to-focus, and the next focus event is the
+# drawer's own business.
+pending_dismiss_timer() {
+  local token="$1" current addr
+  sleep "$(printf '%d.%03d' $((DISMISS_GRACE_MS / 1000)) $((DISMISS_GRACE_MS % 1000)))"
+  current=$(cat "$(dismiss_deadline)" 2>/dev/null)
+  [[ -n $current && $current == "$token" ]] || return 0
+  addr=$(window_address)
+  [[ -n $addr ]] || return 0
+  window_visible "$addr" || return 0
+  if pointer_in_drawer; then
+    arm_pending_dismiss
+    return 0
+  fi
   hide
+}
+
+arm_pending_dismiss() {
+  local token
+  token="$RANDOM$RANDOM$$"
+  printf '%s' "$token" >"$(dismiss_deadline)" 2>/dev/null || true
+  pending_dismiss_timer "$token" &
 }
 
 # Put the drawer back where it was when it floats again.
@@ -924,7 +1000,15 @@ watch() {
   # SIGTERM matters more than EXIT here. The shell stops this watcher by
   # signalling it, and a signalled bash skips the EXIT trap, which would strand
   # socat on the event socket every time.
-  trap "kill $reader 2>/dev/null; rm -f '$fifo'" EXIT INT TERM HUP
+  #
+  # The exit is in the trap because the signal alone does not end this shell:
+  # the loop is parked in a read on a read-write fifo, which never sees EOF
+  # and does not abort on the signal. Without the exit, a signalled watcher
+  # killed its socat, deleted its fifo, and then lingered -- deaf, holding the
+  # watch lock, immune to further signals, and starving every respawn the
+  # shell launched to replace it. With it, the watcher dies, the lock is
+  # released, and the replacement starts clean.
+  trap "kill $reader 2>/dev/null; rm -f '$fifo'; exit" EXIT INT TERM HUP
 
   # Open the fifo read-write, once, and keep it on fd 8 for the whole loop.
   #

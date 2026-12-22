@@ -26,6 +26,12 @@ entirely.
   returned; re-fullscreened or closed in the meantime, it is left as you put
   it. It covers the workspace you are on — a fullscreen window on another
   workspace is never touched.
+- **Dismisses on real focus loss, not transients.** Focus leaving the drawer
+  hides it, as a drawer should — but a full-width window covers the whole
+  workspace, and the pointer has to cross it to reach the drawer, handing
+  focus over mid-transit. A short grace (800 ms, `AGENT_DRAWER_DISMISS_GRACE`)
+  absorbs that: focus coming back, or a pointer found inside the drawer,
+  cancels the dismissal; anything else lets it fire.
 - **Stays alive when hidden.** Hiding moves the window to an inactive special
   workspace instead of closing it, so long-running agent sessions survive.
 - **Percentage sizing.** Width and height are percentages of the focused
